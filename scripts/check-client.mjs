@@ -86,6 +86,12 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
     },
     console: { info: () => {}, error: () => {}, warn: () => {} },
     fetch: async (url, options) => {
+      if (String(url).endsWith('/cli-check')) {
+        const request = JSON.parse(options.body)
+        host.cliChecks = [...(host.cliChecks ?? []), request]
+        const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' })
+        return { ok: true, json: async () => ({ ok: true, cli }) }
+      }
       if (String(url).endsWith('/config') && options?.method === 'POST') host.savedConfig = JSON.parse(options.body)
       if (String(url).endsWith('/health')) {
         host.healthInput = JSON.parse(options.body)
@@ -539,6 +545,55 @@ if (card !== undefined) {
   if (host.savedConfig?.discussionAgents !== 5 || host.savedConfig?.humanConfirmation !== true || host.savedConfig?.verificationCli !== '') failures.push('reorganized settings lost edited values on save')
   if (host.savedConfig?.cliPaths?.codex !== '/fixture/codex') failures.push('closed CLI disclosure lost its path on save')
 
+  instance.unmount()
+}
+
+{
+  let complete
+  const host = { payload: { ...PAYLOAD, acp: [], config: { ...PAYLOAD.config, cliPaths: {}, verificationCli: '' } },
+    cliCheck: () => new Promise(resolve => { complete = resolve }) }
+  const instance = loadClient({ host }), card = instance.seats['dsh-pstack']
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const render = () => instance.render(card, { view: 'page' })
+  const field = label => nodes(render()).find(node => node.props?.['aria-label'] === label)
+  const button = label => nodes(render()).find(node => node.type === 'button' && node.children.includes(label))
+  const option = () => nodes(field('评审 CLI')).find(node => node.type === 'option' && node.props.value === 'codex')
+  const add = async path => {
+    field('CLI 名称').props.onChange({ target: { value: 'codex' } })
+    field('CLI 路径').props.onChange({ target: { value: path } })
+    button('添加').props.onClick()
+    await instance.settle()
+  }
+  render(); await instance.settle()
+  await add('/fixture/new-codex')
+  if (host.cliChecks?.[0]?.path !== '/fixture/new-codex' || !option()?.props.disabled) failures.push('new CLI was enabled before its startup probe')
+  let tree = nodes(render())
+  if (tree.indexOf(field('CLI 名称')) < tree.indexOf(field('移除 codex'))) failures.push('the add row is above an existing custom CLI')
+  field('每阶段人数上限').props.onChange({ target: { value: '5' } })
+  complete({ id: 'codex', path: '/fixture/new-codex', available: true, reviewSupported: true })
+  await instance.settle()
+  if (!option() || option().props.disabled || !option().children.join('').includes('只读独立评审')) failures.push('usable newly added Codex did not become a reviewer immediately')
+  if (field('每阶段人数上限').props.value !== 5) failures.push('late CLI check overwrote another draft setting')
+  // Replacing a path invalidates the first probe; its late response must not win.
+  await add('/fixture/old-path')
+  const old = complete
+  await add('/fixture/broken-codex')
+  const current = complete
+  old({ id: 'codex', path: '/fixture/old-path', available: true, reviewSupported: true })
+  await instance.settle()
+  if (!option()?.props.disabled) failures.push('an old path probe enabled a replacement executable')
+  current({ id: 'codex', path: '/fixture/broken-codex', available: false, reviewSupported: true })
+  await instance.settle()
+  if (!option()?.props.disabled || !option().children.join('').includes('不可用')) failures.push('broken custom CLI remained selectable')
+  if (nodes(render()).filter(node => node.props?.['aria-label'] === '移除 codex').length !== 1) failures.push('replacing a CLI created duplicate custom rows')
+  host.cliCheck = request => ({ ...request, available: true, reviewSupported: true })
+  await field('检查 codex').props.onClick()
+  if (option()?.props.disabled) failures.push('retrying a repaired CLI did not re-enable review')
+  field('评审 CLI').props.onChange({ target: { value: 'codex' } })
+  button('保存设置').props.onClick(); await instance.settle()
+  if (host.savedConfig?.verificationCli !== 'codex' || host.savedConfig.cliPaths.codex !== '/fixture/broken-codex') failures.push('added reviewer path or selection did not save')
+  field('移除 codex').props.onClick()
+  if (option() || field('评审 CLI').props.value !== '') failures.push('removed custom CLI remained selected')
   instance.unmount()
 }
 

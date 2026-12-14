@@ -1,6 +1,6 @@
 {
   "name": "@zzalancelot/dsh-pstack",
-  "version": "0.61.2",
+  "version": "0.61.3",
   "description": "Task workflows and multi-model collaboration for DeepSeek Harness, with on-demand skills for planning, implementation, review and delivery verification.",
   "type": "module",
   "license": "MIT",
