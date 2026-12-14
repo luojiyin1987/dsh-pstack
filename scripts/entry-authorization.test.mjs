@@ -181,6 +181,7 @@ test('native session and incremental host projection authorize the same turn aft
   const host = name => import(pathToFileURL(root + name + '/lib/index.js').href)
   const { Context } = await host('cordis')
   const { SessionStore } = await host('dsh-session')
+  if (!SessionStore) { t.skip('Requires the legacy 0.2 SessionStore/policy API; current host task/guard coverage is in task-scope.test.mjs'); return }
   const { SessionProjectionRegistry } = await host('dsh-session-projection')
   const { ToolsService } = await host('dsh-tools')
   const { agentEvents } = await host('dsh-agent')

@@ -62,3 +62,9 @@ With an unpackaged installation, point `DSH_HOST_MODULE_ROOT` at its `node_modul
 ## Upgrade verification
 
 Run automated checks first, reinstall the linked bundle, then restart DSH. Confirm entry and alias behavior in an existing session with no policy, preflight route eligibility, unchanged existing policies, exit and fallback reporting. Exercise settings, the mode mark and an actual collaboration round if client or host surfaces changed. A syntax check or rendered fixture alone does not establish installed-app behavior.
+
+## DSH 0.3 boundary
+
+The installed desktop was 0.3.0-rc.1 during the 0.60.0 fixes. SessionStore moved to dsh-session-store, and live subagentModelSelection settings replaced the old session-policy projection. Five old-host fixtures fail on the unmodified repository on this installation. They now explicitly skip when their removed 0.2 API is absent; assertions still run when that legacy contract exists. No old-host assertion was weakened. Do not use the old policy event to grant access on 0.3.
+
+The new task-scope native test constructs an array-backed session through the actual 0.3 SessionData/SessionStore services and checks native exit writes, guard registration and bounded work/review stages. The current UI grouping integration remains a separate test. This is bounded compatibility evidence, not acceptance of every installed UI, provider or CLI path. No paid model was called by these checks.

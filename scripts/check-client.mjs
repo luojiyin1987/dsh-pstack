@@ -508,7 +508,7 @@ if (card !== undefined) {
   if (host.healthInput?.verificationCli !== '') failures.push('health check ignored the unsaved selection')
   const disclosure = nodes(renderCard(), node => node.type === 'details')[0]
   if (!disclosure || disclosure.props?.open) failures.push('CLI paths should remain available in a closed disclosure')
-  const count = nodes(renderCard(), node => node.props?.['aria-label'] === '讨论人数')[0]
+  const count = nodes(renderCard(), node => node.props?.['aria-label'] === '每阶段人数上限')[0]
   count.props.onChange({ target: { value: '5' } })
   const confirmation = nodes(renderCard(), node => node.type === 'input' && node.props.type === 'checkbox')[0]
   confirmation.props.onChange({ target: { checked: true } })

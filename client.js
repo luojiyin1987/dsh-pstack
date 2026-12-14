@@ -728,8 +728,8 @@ window.__ModuleLoader__.load({
 
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '多 Agent 协作'),
-        h('div', { className: 'pstack-setting-label', style: S.name }, '讨论人数'),
-        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '讨论人数', value: draft.discussionAgents,
+        h('div', { className: 'pstack-setting-label', style: S.name }, '每阶段人数上限'),
+        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '每阶段人数上限', value: draft.discussionAgents,
           onChange: event => setDraft({ ...draft, discussionAgents: Number(event.target.value) }) },
           ...[1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, `${count} 个${count === 3 ? '（默认）' : ''}`))),
         h('label', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8 } },

@@ -358,11 +358,12 @@ test('unsupported hosts advertise an honest fallback; tool activation respects m
     deriveMessages: () => [{ source: { kind: 'skill-invocation', name: 'pstack-off' } }] } } }), false)
 })
 
-test('native DSH Tool registry, SessionStore and event carrier support live collaboration without log writes', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
+test('native DSH Tool registry, SessionStore and event carrier support live collaboration without log writes', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async t => {
   const root = process.env.DSH_HOST_MODULE_ROOT.replace(/\/?$/, '/')
   const host = name => import(pathToFileURL(root + name + '/lib/index.js').href)
   const { Context } = await host('cordis')
   const { SessionStore } = await host('dsh-session')
+  if (!SessionStore) { t.skip('Requires the legacy 0.2 SessionStore/policy API; current host task/guard coverage is in task-scope.test.mjs'); return }
   const { ToolsService } = await host('dsh-tools')
   const { agentEvents } = await host('dsh-agent')
   const ctx = new Context()

@@ -137,6 +137,21 @@ test('reload honors a saved automatic exit and expires an ended legacy per-task 
   assert.equal(past.snapshotEvents().some(event => event.type === 'subagent/model-selection-policy'), false)
 })
 
+test('an old turn cannot close a newer entry or write an exit after disposal', async t => {
+  const f = await fixture(t)
+  await f.preStep(f.enter())
+  f.parent.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  f.enter('work-mode')
+  await Promise.resolve()
+  assert.equal(f.mode.isActive(f.parent), true)
+  f.parent.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  const count = f.parent.snapshotEvents().length
+  f.emit('session/disposed', f.parent)
+  await Promise.resolve()
+  assert.equal(f.parent.snapshotEvents().length, count)
+  assert.equal(f.mode.isActive(f.parent), false)
+})
+
 test('installed host supports durable task exit and bounded candidate/review stages', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
   const root = process.env.DSH_HOST_MODULE_ROOT.replace(/\/?$/, '/')
   const host = name => import(pathToFileURL(root + name + '/lib/index.js').href)
