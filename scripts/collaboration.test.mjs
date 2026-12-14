@@ -65,6 +65,39 @@ function fixture(options = {}) {
   return { ctx, emit, session, parent, panel, call, startChild, endChild, dispatch, guards, tool: () => tool, registration: () => registration, sent, failSend: () => { sendError = true } }
 }
 
+test('an empty failed discussion can be cancelled without claiming its required participants finished', async () => {
+  const f = fixture({ discussionAgents: 3, humanConfirmation: true })
+  await f.call({ action: 'start', title: 'Failed starts', participants: 2 })
+  await assert.rejects(f.call({ action: 'finish', groupId: 'panel-1', summary: 'No actual participants' }), /requires 2 distinct agents; observed 0/)
+  await assert.rejects(f.call({ action: 'cancel', groupId: 'wrong', summary: 'Wrong session/group' }), /No active/)
+  await assert.rejects(f.call({ action: 'cancel', groupId: 'panel-1' }), /Explain why/)
+  assert.deepEqual(await f.call({ action: 'cancel', groupId: 'panel-1', summary: 'Duplicate names prevented all startups; checks not performed' }), { groupId: 'panel-1', status: 'cancelled' })
+  const cancelled = f.panel.query('parent', 'panel-1')
+  assert.equal(cancelled.status, 'cancelled')
+  assert.equal(cancelled.agents.length, 0)
+  assert.equal(cancelled.humanChoice, undefined)
+  assert.match(cancelled.summary, /checks not performed/)
+  assert.equal((await f.call({ action: 'start', title: 'Corrected round', participants: 2 }, 'panel-2')).status, 'running')
+})
+
+for (const legacyHooks of [false, true]) test(`cancellation cannot bypass a pending startup or existing participant (legacy=${legacyHooks})`, async () => {
+  const f = fixture({ discussionAgents: 2, legacyHooks })
+  await f.call({ action: 'start', title: 'Startup in flight', participants: 2 })
+  let release
+  const waiting = new Promise(resolve => { release = resolve })
+  const start = f.dispatch({ name: 'first' }, async () => {
+    await waiting
+    f.startChild('first')
+    return { isError: false }
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  await assert.rejects(f.call({ action: 'cancel', groupId: 'panel-1', summary: 'Must not release an admitted startup' }), /Only an empty/)
+  release(); await start
+  await assert.rejects(f.call({ action: 'cancel', groupId: 'panel-1', summary: 'Running child remains' }), /Only an empty/)
+  f.endChild('first')
+  await assert.rejects(f.call({ action: 'cancel', groupId: 'panel-1', summary: 'Completed child still counts' }), /Only an empty/)
+})
+
 for (const legacyHooks of [false, true]) test(`readonly rejection takes priority over quota and consumes no participant slot (legacy=${legacyHooks})`, async () => {
   const f = fixture({ discussionAgents: 2, legacyHooks })
   await f.call({ action: 'start', title: 'GUARD-2-SLOTS-V2', participants: 2 })

@@ -99,6 +99,27 @@ test('readonly policy denials do not poison a later inherited binding or read-on
   assert.equal((await f.call('pstack_closeout', { kind: 'read-only' })).verdict, 'NOT_VERIFIED')
 })
 
+test('a duplicate native child name permits a corrected inherited retry in the same task', async t => {
+  const f = await fixture(t)
+  await f.hooks.get('agent/pre-step')[0]({ agent: f.agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+  f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: { name: 'guard-check-1' } }, {
+    isError: true, error: { message: 'agent name "guard-check-1" is already used by another subagent you created; choose another name', info: { code: 'DUPLICATE_AGENT_NAME' } },
+  })
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal((await f.before({ name: 'guard-check-1-r2' })).kind, 'allow')
+  const audit = await f.call('pstack_closeout', { kind: 'read-only' })
+  assert.ok(audit.issues.some(item => item.kind === 'usage' && item.code === 'DUPLICATE_AGENT_NAME' && item.message.includes('guard-check-1')))
+  assert.equal(audit.issues.some(item => item.kind === 'routing'), false)
+  assert.equal(audit.verdict, 'VERIFIED')
+  assert.equal(audit.fallbackReason, '')
+  // Unknown backend errors must still fail closed, even after preflight.
+  f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: {} }, {
+    isError: true, error: { message: 'unclassified backend failure', info: { code: 'UNKNOWN_BACKEND' } },
+  })
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal((await f.before({ name: 'guard-check-1-r2' })).kind, 'deny')
+})
+
 test('a readonly error code without the readonly caller boundary is not downgraded to an observation', async t => {
   const f = await fixture(t)
   await f.call('pstack_preflight', { binding: 'pool:weak' })

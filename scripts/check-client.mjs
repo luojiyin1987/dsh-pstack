@@ -405,15 +405,32 @@ if (card !== undefined) {
   if (JSON.stringify(switched).includes('结论 b')) failures.push('panel leaked results during a session switch')
   instance.unmount()
   if (instance.timerCount() !== 0) failures.push('unmount left a collaboration poll scheduled')
-  const finish = loadClient()
-  if (finish.render(finish.seats.pstack_collaboration, { ...props,
-    block: { call: { argsRaw: JSON.stringify({ action: 'finish', groupId: 'round-1' }) } } }) !== null) failures.push('finish call duplicated the original panel')
-  if (finish.timerCount() !== 0) failures.push('finish call polled a duplicate panel')
+  for (const action of ['finish', 'cancel']) {
+    const terminal = loadClient()
+    if (terminal.render(terminal.seats.pstack_collaboration, { ...props,
+      block: { call: { argsRaw: JSON.stringify({ action, groupId: 'round-1' }) } } }) !== null) failures.push(`${action} call duplicated the original panel`)
+    if (terminal.timerCount() !== 0) failures.push(`${action} call polled a duplicate panel`)
+  }
   const missing = loadClient()
   missing.render(missing.seats.pstack_collaboration, props)
   await missing.settle()
   if (!JSON.stringify(missing.render(missing.seats.pstack_collaboration, props)).includes('尚未读取到参与者')) failures.push('missing panel failed silently')
   missing.unmount()
+}
+
+{
+  const host = { collaboration: { id: 'cancelled-round', title: '启动失败', status: 'running', agents: [], selected: [], summary: '' } }
+  const instance = loadClient({ host }), component = instance.seats.pstack_collaboration
+  const props = { sessionId: 'cancel-session', callId: 'cancelled-round', phase: 'result', block: { call: { argsRaw: '{"action":"start"}' } } }
+  instance.render(component, props); await instance.settle()
+  host.collaboration.status = 'cancelled'; host.collaboration.summary = '无参与者，未执行验收'
+  host.collaboration.audit = { closeout: { verdict: 'VERIFIED_WITH_DEGRADATION', reviewer: 'prior-stage' } }
+  instance.poll(); await instance.settle()
+  const rendered = JSON.stringify(instance.render(component, props))
+  if (!rendered.includes('已取消') || !rendered.includes('无参与者，未执行验收')) failures.push('cancelled empty stage lost its status or explanation')
+  if (rendered.includes('等待 Agent 启动') || rendered.includes('收尾结论') || rendered.includes('已完成 · 编排降级')) failures.push('cancelled stage presented previous audit or pending work as its outcome')
+  if (instance.timerCount() !== 0) failures.push('cancelled empty stage kept polling')
+  instance.unmount()
 }
 
 {

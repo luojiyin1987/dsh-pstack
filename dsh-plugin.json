@@ -2,7 +2,7 @@
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dev.local.dsh-pstack",
   "name": "@zzalancelot/dsh-pstack",
-  "version": "0.61.1",
+  "version": "0.61.2",
   "manifestVersion": "0.15",
   "facets": {
     "host": {

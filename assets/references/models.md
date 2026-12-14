@@ -15,6 +15,8 @@ For legacy/native manual delegation or fallback inspection:
 
 ## Failure and fallback
 
+Native child names stay reserved across rounds in the same parent conversation. Omit `name` to let the host allocate one, or use a unique role-and-round name. A structured `DUPLICATE_AGENT_NAME`, `INVALID_AGENT_NAME` or `INVALID_ARGS` is a correctable input failure: retain the error and correct only the input, keeping the binding, route and access unchanged. It does not require a new conversation, a fallback reason or explicit model injection. Do not retry unchanged input or automatically rename an explicitly requested identity. Unknown errors and genuine route failures retain the safeguards below.
+
 A failed explicit route does not become inheritance. Stop retrying a rejected invocation, retain its error, and ask preflight for an authorized alternative. Before substituting after a failure, call preflight with a concrete public `fallbackReason` explaining the failed route, replacement and limitation. For a pool replacement, also supply `binding` and `route`; the result names the resolved replacement. For an intentional parent-model substitute, record the reason without an explicit replacement route. The host still decides whether the eventual native invocation is allowed.
 
 An empty pool means deliberate inheritance. A nonempty pool with no eligible candidates means BLOCKED; it is not an empty pool. Do not drop model/provider/effort to conceal failure, guess a nearby slug, silently change vendors, or automatically rephrase a provider refusal. A missing preflight tool is an unavailable check, not proof that a configured route may run.

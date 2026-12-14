@@ -1013,7 +1013,7 @@ window.__ModuleLoader__.load({
       if (event.data.name !== 'pstack_collaboration') return null
       try {
         const args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments
-        return ['start', 'finish'].includes(args?.action)
+        return ['start', 'finish', 'cancel'].includes(args?.action)
           ? { id: String(event.data.callId ?? event.data.subCallId), role: 'start', ...(exclusive ? { exclusive: true } : {}) } : null
       } catch { return null }
     }
@@ -1041,7 +1041,7 @@ window.__ModuleLoader__.load({
     function CollaborationPanel(props) {
       let args = {}
       try { args = JSON.parse(props.block?.argsRaw ?? props.block?.call?.argsRaw ?? '{}') } catch { /* incomplete call */ }
-      const finish = args.action === 'finish'
+      const finish = ['finish', 'cancel'].includes(args.action)
       const groupId = props.callId
       const session = props.sessionId
       const key = `${session ?? ''}:${groupId ?? ''}`
@@ -1067,7 +1067,7 @@ window.__ModuleLoader__.load({
             if (!alive) return
             setAnswer(previous => previous.key === key && previous.group?.humanChoice && !data.group.humanChoice
               ? previous : { key, group: data.group, error: '' })
-            done = ['completed', 'not-verified', 'exited', 'interrupted'].includes(data.group.status)
+            done = ['completed', 'not-verified', 'exited', 'interrupted', 'cancelled'].includes(data.group.status)
               && !data.group.agents.some(agent => ['running', 'pending'].includes(agent.status))
           } catch (error) {
             if (alive) setAnswer(previous => ({ key, group: previous.key === key ? previous.group : null,
@@ -1105,11 +1105,11 @@ window.__ModuleLoader__.load({
       h('details', { open: true, 'aria-label': '多 Agent 讨论' },
       h('summary', { style: { padding: '12px 14px', cursor: 'pointer', overflowWrap: 'anywhere' } },
         h('strong', { style: { fontSize: 13 } }, `多 Agent 讨论 · ${group?.title ?? args.title ?? '并行协作'}`),
-        h('span', { role: 'status', style: { ...small, float: 'right', marginLeft: 12 } }, group?.audit?.closeout?.verdict === 'VERIFIED_WITH_DEGRADATION'
+        h('span', { role: 'status', style: { ...small, float: 'right', marginLeft: 12 } }, group?.status !== 'cancelled' && group?.audit?.closeout?.verdict === 'VERIFIED_WITH_DEGRADATION'
           ? '已完成 · 编排降级' : group ? COLLAB_STATUS[group.status] ?? '状态待确认' : '正在建立面板')),
       current.error ? h('p', { role: 'status', style: { ...small, padding: '0 14px' } }, current.error) : null,
       !group || group.agents.length === 0
-        ? h('p', { style: { ...small, padding: '0 14px 12px', margin: 0 } }, '等待 Agent 启动')
+        ? h('p', { style: { ...small, padding: '0 14px 12px', margin: 0 } }, group?.status === 'cancelled' ? '本轮已取消，无参与者，未形成讨论结果。' : '等待 Agent 启动')
         : h('div', { role: 'group', 'aria-label': '并行参与者', tabIndex: 0,
           style: { display: 'grid', gridAutoFlow: 'column', gridAutoColumns: 'minmax(240px, 1fr)', overflowX: 'auto', alignItems: 'stretch' } },
         ...group.agents.map((agent, index) => h('article', { key: agent.id, 'aria-label': agent.name || '角色待确认',
@@ -1148,7 +1148,7 @@ window.__ModuleLoader__.load({
         group?.audit?.issues?.length ? h('p', { role: 'status', style: { ...body, marginTop: 8 } },
           '编排提示：', group.audit.issues.map(issue => issue.message).join('；')) : null,
         group?.audit?.fallbackReason ? h('p', { style: { ...body, marginTop: 8 } }, `明确降级：${group.audit.fallbackReason}`) : null,
-        group?.audit?.closeout ? h('p', { style: { ...body, marginTop: 8 } }, `收尾结论：${group.audit.closeout.verdict} · ${group.audit.closeout.reviewer}`) : null,
+        group?.status !== 'cancelled' && group?.audit?.closeout ? h('p', { style: { ...body, marginTop: 8 } }, `收尾结论：${group.audit.closeout.verdict} · ${group.audit.closeout.reviewer}`) : null,
         group?.selectionReason ? h('p', { style: { ...body, marginTop: 8 } }, `选择依据：${group.selectionReason}`) : null,
         h('p', { style: { ...body, marginTop: 8, ...(!group?.summary ? small : {}) } },
           group?.summary || (group?.status === 'interrupted' ? '本轮已中断，尚未形成汇总。' : '等待参与者返回，由主 Agent 汇总。'))))

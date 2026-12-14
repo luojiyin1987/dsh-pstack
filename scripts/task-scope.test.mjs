@@ -47,6 +47,19 @@ async function fixture(t, config = {}) {
     failSend: value => { failSend = value } }
 }
 
+test('cancelling an empty stage releases its hold and permits per-task exit at root turn end', async t => {
+  const f = await fixture(t)
+  await f.preStep(f.enter())
+  await f.call({ action: 'start', title: 'No successful startups', participants: 2 })
+  await f.end()
+  assert.equal(f.mode.isActive(f.parent), true, 'the empty active stage still holds this workflow')
+  await f.call({ action: 'cancel', groupId: 'round', summary: 'Startup failed; no checks performed' })
+  await f.end()
+  assert.equal(f.panel.query('root', 'round').status, 'cancelled')
+  assert.equal(f.mode.isActive(f.parent), false)
+  assert.equal(f.state.query('root').mode, 'off')
+})
+
 test('per-task ends at the root turn boundary, disables tools and preflight, and explicit alias re-entry works', async t => {
   const f = await fixture(t)
   await f.preStep(f.enter())

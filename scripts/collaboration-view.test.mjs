@@ -57,6 +57,9 @@ test('discussion has its own Chat renderer, claims only its tool lifecycle and s
   assert.equal(definition.buildViewNode(context).anchorSeq, 4)
   const finish = call('finish', 'finish')
   assert.equal(definition.buildViewNode({ ...context, start: { event: finish, location }, state: definition.start({}, { event: finish }) }), null)
+  const cancel = call('cancel', 'cancel')
+  assert.equal(definition.match['tool/call'](cancel).exclusive, true)
+  assert.equal(definition.buildViewNode({ ...context, start: { event: cancel, location }, state: definition.start({}, { event: cancel }) }), null)
   assert.equal(definition.buildViewNode({ start: undefined, state: undefined }), null)
   const preparation = { type: 'assistant/live-chunk', data: { chunk: { type: 'tool-call-delta', id: 'incomplete', name: 'pstack_collaboration' } } }
   const preparing = definition.start({}, { event: preparation })

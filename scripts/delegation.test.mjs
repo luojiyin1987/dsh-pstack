@@ -82,6 +82,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const { ToolsService } = await host('dsh-tools')
   const { NativeToolRegistry } = await host('dsh-tool-registry-native')
   const { apply: nativeSubagent } = await host('dsh-tool-subagent')
+  const { SubagentError } = await host('dsh-subagent')
   const { agentEvents } = await host('dsh-agent')
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-native-journey-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
@@ -95,7 +96,8 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   ctx.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0, getContextOrder: () => 0, context: () => () => {} })
   const tools = new ToolsService(ctx)
   tools.setRoot(new NativeToolRegistry())
-  let routes, starts = 0
+  let routes, starts = 0, serial = 0
+  const usedNames = new Set()
   ctx.provide('subagentModelSelection', { allowedRoutes: () => routes, defaultRoute: () => undefined })
   ctx.provide('llm', { resolveModelInfo: async () => ({ reasoning: { efforts: [] } }), resolveCallConfig: async () => ({}) })
   ctx.provide('agentPresets', {})
@@ -104,6 +106,8 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   ctx.provide('subagents', { getProvider: () => provider, resolveMaxDepth: value => value ?? 2, maxActiveSubagents: 5,
     async startActivation(spec) {
       assert.equal(spec.agentOptions, undefined, 'inherited entries must not inject provider/model or effort')
+      if (usedNames.has(spec.name)) throw new SubagentError(`agent name "${spec.name}" is already used by another subagent you created; choose another name`, 'DUPLICATE_AGENT_NAME')
+      usedNames.add(spec.name)
       starts++
       const child = create(`child-${starts}`, { origin: 'subagent', parentSession: spec.parent.session.id, agentPreset: spec.agentPreset ?? 'standard' })
       ctx.emit('agent/created', { agent: { session: child, ctx } })
@@ -127,7 +131,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   applyResearchPolicy(ctx)
   assert.equal(registerDelegation(ctx, runtime), true)
   const dispatch = async (name, args, owner = agent) => {
-    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${name}-${starts}`, name, arguments: JSON.stringify(args) }], agent: owner, signal: new AbortController().signal })
+    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${name}-${++serial}`, name, arguments: JSON.stringify(args) }], agent: owner, signal: new AbortController().signal })
     return batch.results[0].result
   }
   const group = (await dispatch('pstack_collaboration', { action: 'start', title: 'Native user journey', participants: 1 })).value.groupId
@@ -177,6 +181,38 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   assert.ok(audit.issues.some(issue => issue.kind === 'policy' && issue.code === 'PSTACK_READONLY'))
   panel.select(parent.id, pair, 'child-3')
   assert.equal((await dispatch('pstack_closeout', { kind: 'read-only' })).value.kind, 'read-only')
+
+  // The same parent keeps committed child names between tasks. Correcting an
+  // input error must not require a new session, fallback or explicit model.
+  await agentEvents(ctx, agent).waterfall('agent/pre-step', { agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+  const retryGroup = (await dispatch('pstack_collaboration', { action: 'start', title: 'Same conversation name retry', participants: 2 })).value.groupId
+  const duplicate = await dispatch('pstack_subagent', inherited)
+  assert.equal(duplicate.isError, true)
+  assert.match(duplicate.error.message, /\[DUPLICATE_AGENT_NAME\].*guard-check-1/)
+  assert.equal(starts, 3)
+  const renamed = await dispatch('pstack_subagent', { ...inherited, name: 'guard-check-1-r2' })
+  assert.equal(renamed.isError, false, JSON.stringify(renamed))
+  assert.equal(renamed.value.route, 'inherit')
+  assert.equal((await dispatch('pstack_subagent', { ...inherited, name: 'guard-check-2-r2' })).isError, false)
+  assert.equal(starts, 5, 'the failed startup released its participant reservation')
+  assert.equal((await dispatch('pstack_collaboration', { action: 'finish', groupId: retryGroup, summary: 'Corrected duplicate name; two real inherited participants' })).value.status, 'awaiting-user')
+  const retryAudit = runtime.query(parent.id).closeout
+  assert.equal(retryAudit.kind, 'read-only')
+  assert.equal(retryAudit.verdict, 'VERIFIED')
+  assert.equal(retryAudit.fallbackReason, '')
+  assert.ok(retryAudit.issues.some(issue => issue.kind === 'usage' && issue.code === 'DUPLICATE_AGENT_NAME'))
+  assert.equal(retryAudit.issues.some(issue => issue.kind === 'routing'), false)
+  assert.equal((await dispatch('pstack_collaboration', { action: 'cancel', groupId: retryGroup, summary: 'Must not bypass human choice' })).isError, true)
+  panel.select(parent.id, retryGroup, 'child-5')
+
+  const empty = (await dispatch('pstack_collaboration', { action: 'start', title: 'Failed empty stage', participants: 2 })).value.groupId
+  assert.equal((await dispatch('pstack_subagent', inherited)).isError, true)
+  const emptyFinish = await dispatch('pstack_collaboration', { action: 'finish', groupId: empty, summary: 'Cannot claim two participants' })
+  assert.match(emptyFinish.error.message, /requires 2 distinct agents; observed 0/)
+  assert.equal((await dispatch('pstack_collaboration', { action: 'cancel', groupId: empty, summary: 'Startup failed; no participants; acceptance not performed' })).value.status, 'cancelled')
+  assert.equal(panel.query(parent.id, empty).status, 'cancelled')
+  const reopened = (await dispatch('pstack_collaboration', { action: 'start', title: 'Next stage after cancellation', participants: 2 })).value.groupId
+  assert.equal((await dispatch('pstack_collaboration', { action: 'cancel', groupId: reopened, summary: 'Empty regression stage complete' })).value.status, 'cancelled')
   // Revoke after the wrapper prepared its binding: the inner native tool must
   // re-read host authorization rather than trusting a stale successful check.
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -186,13 +222,13 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const revoked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(revoked.isError, true)
   assert.match(revoked.error.message, /授权阻止|not allowed/)
-  assert.equal(starts, 3)
+  assert.equal(starts, 5)
   routes = []
   const blocked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(blocked.isError, true)
-  assert.equal(starts, 3)
+  assert.equal(starts, 5)
   parent.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
   assert.equal((await dispatch('pstack_subagent', args)).isError, true)
-  assert.equal(starts, 3)
+  assert.equal(starts, 5)
   assert.equal(agentEvents(ctx, agent) !== undefined, true)
 })
