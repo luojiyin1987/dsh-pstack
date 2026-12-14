@@ -94,6 +94,9 @@ try {
   await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
   await until(() => evaluate(`!!${field}`))
   record('Installed plugin detail exposes the real settings page')
+  const timeoutField = 'document.querySelector("input[aria-label=评审超时秒数]")'
+  assert.equal(await evaluate(`${timeoutField}.value`), '600')
+  await evaluate(`(()=>{const e=${timeoutField};Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'900');e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`)
   const autoAuthorizationField = 'document.querySelector("input[aria-label=自动授权子模型]")'
   assert.equal(await evaluate(`${autoAuthorizationField}.checked`), true)
   const auth = await evaluate(`(async()=>{const r=await fetch('/api/pstack-acceptance/authorization',{method:'POST'});const x=await r.json();if(!r.ok)throw new Error(x.error);return x})()`)
@@ -110,6 +113,7 @@ try {
   await click('保存设置')
   await until(() => evaluate(`document.body.innerText.includes('已保存')`))
   assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.discussionAgents)()`), 2)
+  assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.verificationTimeoutSeconds)()`), 900)
   record('Dirty settings save through the real ConfigEditor')
   await setCount(3)
   const other = await evaluate(`(async()=>{const current=await fetch('/api/dsh-pstack/config').then(r=>r.json());return (await fetch('/api/dsh-pstack/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:current.revision,discussionAgents:4})})).status})()`)

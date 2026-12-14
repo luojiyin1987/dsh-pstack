@@ -103,4 +103,7 @@ test('reviewer saving uses the live entry and submitted CLI configuration instea
   assert.equal((await request({ extraClis: '', verificationCli: id })).status, 400, 'removing its only registration must not retain a selectable reviewer')
   assert.equal((await request({ extraClis: '', cliPaths: { [id]: path }, verificationCli: id })).status, 200, 'the submitted explicit path configures the reviewer even if temporarily unavailable')
   assert.equal((await request({ cliPaths: { [id]: path }, models: { 'bug-fix': `cli:${id}` }, pools: { weak: `cli:${id}` } })).status, 200, 'CLI bindings use the same submitted registration as reviewer validation')
+  assert.equal((await request({ verificationTimeoutSeconds: 75 })).status, 200)
+  assert.equal(entry.options.config.verificationTimeoutSeconds, 75)
+  for (const invalid of [0, 1801, 30.5, '90']) assert.equal((await request({ verificationTimeoutSeconds: invalid })).status, 400)
 })

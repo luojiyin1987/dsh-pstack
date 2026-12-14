@@ -323,6 +323,7 @@ window.__ModuleLoader__.load({
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
     const settingsDraft = config => ({
       autoAuthorizeModels: config?.autoAuthorizeModels !== false,
+      verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
       models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
@@ -829,6 +830,9 @@ window.__ModuleLoader__.load({
             ? [h('option', { key: draft.verificationCli, value: draft.verificationCli, disabled: true }, `${draft.verificationCli}（不可用）`)] : []),
         ]),
 
+        h('div', { className: 'pstack-setting-label', style: S.name }, '评审超时（秒）'),
+        h('input', { type: 'number', min: 30, max: 1800, step: 30, 'aria-label': '评审超时秒数', style: { ...S.field, ...S.wide },
+          value: draft.verificationTimeoutSeconds ?? 600, onChange: event => setDraft({ ...draft, verificationTimeoutSeconds: Number(event.target.value) }) }),
         h('details', { style: { gridColumn: '1 / -1' } },
           h('summary', null, '本地 CLI 路径'),
           h('div', { className: 'pstack-settings-grid', style: S.grid },

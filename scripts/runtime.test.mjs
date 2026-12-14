@@ -392,6 +392,67 @@ test('lifecycle evidence excludes unchanged, outside, failed, interrupted and co
   }
 })
 
+test('three event-only coders writing distinct files receive file-level evidence despite overlapping lifetimes', async t => {
+  const f = await fixture(t)
+  f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }] })
+  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  const children = ['implementation', 'edge-cases', 'cli'].map(name => {
+    const child = f.session(name, 'parent')
+    f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: name })
+    child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
+    child.append('tool/call', { callId: name, name: 'write', arguments: JSON.stringify({ file_path: join(f.cwd, name + '.mjs') }) })
+    return child
+  })
+  for (const child of children) {
+    await writeFile(join(f.cwd, child.id + '.mjs'), `export const name = '${child.id}'\n`)
+    child.append('tool/result', { message: { source: { callId: child.id }, content: [] } })
+    child.append('turn/end', { reason: { kind: 'completed' } })
+  }
+  assert.equal(f.runtime.query('parent').writingRoutes['openai/code'], 3)
+  const proof = f.runtime.query('parent').writingEvidence
+  assert.deepEqual(proof.map(row => row.actor).sort(), ['cli', 'edge-cases', 'implementation'])
+  assert.ok(proof.every(row => row.beforeHash === 'missing' && /^[a-f0-9]{64}$/.test(row.afterHash)))
+  await f.call('pstack_verify', { scope: 'Review three actual implementations' })
+  const report = await f.call('pstack_closeout')
+  assert.equal(report.verdict, 'VERIFIED', JSON.stringify(report))
+  assert.equal(report.writingEvidence.length, 3)
+})
+
+for (const conflict of ['same-file', 'opaque-shell', 'failed-write', 'unchanged-target']) test(`file attribution refuses ${conflict} evidence`, async t => {
+  const f = await fixture(t)
+  await f.call('pstack_preflight')
+  const a = f.session('a', 'parent'), b = f.session('b', 'parent')
+  for (const child of [a, b]) {
+    f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: child.id })
+    child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
+  }
+  a.append('tool/call', { callId: 'a-write', name: 'write', arguments: JSON.stringify({ file_path: join(f.cwd, 'source.js') }) })
+  if (['same-file', 'opaque-shell'].includes(conflict)) b.append('tool/call', { callId: 'b-write', name: conflict === 'same-file' ? 'edit' : 'bash', arguments: { file_path: join(f.cwd, 'source.js') } })
+  await writeFile(join(f.cwd, conflict === 'unchanged-target' ? 'unrelated.js' : 'source.js'), 'changed')
+  a.append('tool/result', { message: { source: { callId: 'a-write' }, isError: conflict === 'failed-write', content: [] } })
+  for (const child of [a, b]) child.append('turn/end', { reason: { kind: 'completed' } })
+  assert.deepEqual(f.runtime.query('parent').writingRoutes, {})
+  assert.deepEqual(f.runtime.query('parent').writingEvidence, [])
+})
+
+test('the same native file write observed by both tool hooks and Session events is credited once', async t => {
+  const f = await fixture(t)
+  await f.call('pstack_preflight')
+  const child = f.session('dual-observer', 'parent')
+  f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'dual' })
+  child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
+  const args = { file_path: join(f.cwd, 'source.js') }, callId = 'native-write'
+  child.append('tool/call', { callId, name: 'write', arguments: JSON.stringify(args) })
+  await f.hooks.get('tools/execute')[0]({ agent: { session: child }, callId, name: 'write', arguments: args }, async () => {
+    await writeFile(args.file_path, 'one actual change')
+    child.append('tool/result', { message: { source: { callId }, content: [] } })
+    return { isError: false }
+  })
+  child.append('turn/end', { reason: { kind: 'completed' } })
+  assert.equal(f.runtime.query('parent').writingRoutes['openai/code'], 1)
+  assert.equal(f.runtime.query('parent').writingEvidence.length, 1)
+})
+
 test('synchronous lifecycle fingerprints match asynchronous source fingerprints', async t => {
   const f = await fixture(t)
   assert.equal(projectFingerprintSync(f.cwd, f.settings.decisionLog), await projectFingerprint(f.cwd, f.settings.decisionLog))

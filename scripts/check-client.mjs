@@ -548,6 +548,12 @@ if (card !== undefined) {
   if (host.savedConfig?.discussionAgents !== 5 || host.savedConfig?.humanConfirmation !== true || host.savedConfig?.verificationCli !== '') failures.push('reorganized settings lost edited values on save')
   if (host.savedConfig?.cliPaths?.codex !== '/fixture/codex') failures.push('closed CLI disclosure lost its path on save')
   if (host.savedConfig?.autoAuthorizeModels !== false) failures.push('automatic authorization opt-out was not saved')
+  const timeout = nodes(renderCard(), node => node.props?.['aria-label'] === '评审超时秒数')[0]
+  if (timeout?.props.value !== 600 || timeout.props.min !== 30 || timeout.props.max !== 1800) failures.push('review timeout control does not expose the default and bounds')
+  timeout.props.onChange({ target: { value: '900' } })
+  nodes(renderCard(), node => node.type === 'button' && node.children.includes('保存设置'))[0].props.onClick()
+  await instance.settle()
+  if (host.savedConfig?.verificationTimeoutSeconds !== 900) failures.push('review timeout edit was not saved')
 
   instance.unmount()
 }

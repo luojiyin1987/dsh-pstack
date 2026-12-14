@@ -134,6 +134,7 @@ export const Config = schema === undefined
       .string()
       .default('')
       .description('独立评审 CLI。当前执行适配器支持 codex；会运行只读评审并核对证据。留空不启用独立 CLI 验证，进程独立不代表厂商一定不同。'),
+    verificationTimeoutSeconds: schema.number().min(30).max(1800).default(600).description('独立 CLI 评审超时秒数，整数 30–1800，默认 600。超时保留诊断并保持未验证。'),
     models: schema
       .object(
         Object.fromEntries(

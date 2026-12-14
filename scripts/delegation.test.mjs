@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -96,7 +96,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   ctx.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0, getContextOrder: () => 0, context: () => () => {} })
   const tools = new ToolsService(ctx)
   tools.setRoot(new NativeToolRegistry())
-  let routes, starts = 0, serial = 0
+  let routes, starts = 0, serial = 0, writeBarrier, releaseWrites, writing = 0
   const usedNames = new Set()
   ctx.provide('subagentModelSelection', { allowedRoutes: () => routes, defaultRoute: () => undefined })
   ctx.provide('llm', { resolveModelInfo: async () => ({ reasoning: { efforts: [] } }), resolveCallConfig: async () => ({}) })
@@ -114,6 +114,16 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
       if (spec.agentPreset === 'pstack-readonly') assert.equal(child.snapshotEvents().find(event => event.type === 'sandbox/mode').data.mode, 'read-only')
       spec.parent.session.append('subagent/catalog', { childId: child.id, name: spec.name, label: spec.label, version: 3 })
       ctx.emit('subagent/start', { id: child.id, parentSessionId: spec.parent.session.id, runId: child.id })
+      if (writeBarrier) {
+        const path = join(cwd, `${child.id}.mjs`), callId = `write-${child.id}`
+        child.append('assistant/message', { turn: 1, step: 1, stream: [], message: { id: `message-${child.id}`, role: 'assistant', source: { provider: 'demo', model: 'code' }, content: [{ type: 'text', text: 'Implementing the assigned file' }] } }, { surfaceOp: 'append' })
+        child.append('tool/call', { turn: 1, step: 1, callId, name: 'write', arguments: JSON.stringify({ file_path: path, content: 'export const value = 1\n' }) })
+        if (++writing === 3) releaseWrites()
+        await writeBarrier
+        await writeFile(path, 'export const value = 1\n')
+        child.append('tool/result', { turn: 1, step: 1, message: { id: `result-${child.id}`, role: 'tool', source: { kind: 'tool-result', callId }, content: [{ type: 'text', text: 'Written' }] } }, { surfaceOp: 'append' })
+        child.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      }
       ctx.emit('subagent/end', { id: child.id, parentSessionId: spec.parent.session.id, runId: child.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'Fixture conclusion with evidence' }] })
       return { name: spec.name }
     } })
@@ -124,7 +134,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const agent = { id: 'journey-parent', sessionId: parent.id, session: parent, ctx, model: { current: () => ({ provider: 'demo', model: 'code' }) }, options: { provider: 'demo', model: 'code' } }
   const sent = []
   ctx.provide('agents', { get: () => ({ send: value => sent.push(value) }) })
-  const settings = normalizeConfig({ models: { 'judgment-and-prose': 'inherit', 'bug-fix': 'demo/code' }, discussionAgents: 2, humanConfirmation: true })
+  const settings = normalizeConfig({ models: { 'judgment-and-prose': 'inherit', 'bug-fix': 'demo/code' }, discussionAgents: 3, humanConfirmation: true })
   const runtime = registerSessionRuntime(ctx, settings)
   const panel = registerCollaboration(ctx, { ...settings, runtime })
   // Real preset policy mounts after the root's quota/audit guards.
@@ -213,6 +223,17 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   assert.equal(panel.query(parent.id, empty).status, 'cancelled')
   const reopened = (await dispatch('pstack_collaboration', { action: 'start', title: 'Next stage after cancellation', participants: 2 })).value.groupId
   assert.equal((await dispatch('pstack_collaboration', { action: 'cancel', groupId: reopened, summary: 'Empty regression stage complete' })).value.status, 'cancelled')
+  await agentEvents(ctx, agent).waterfall('agent/pre-step', { agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+  const writeGroup = (await dispatch('pstack_collaboration', { action: 'start', title: 'Three concurrent real file writes', participants: 3 })).value.groupId
+  writeBarrier = new Promise(resolve => { releaseWrites = resolve })
+  const work = await Promise.all(['implementation', 'edge-cases', 'cli'].map(name => dispatch('pstack_subagent', { ...args, name, access: 'workspace-write' })))
+  assert.ok(work.every(result => !result.isError), JSON.stringify(work))
+  assert.equal(runtime.query(parent.id).writingRoutes['demo/code'], 3)
+  assert.equal(runtime.query(parent.id).writingEvidence.length, 3)
+  assert.deepEqual(runtime.query(parent.id).writingEvidence.map(row => row.path).sort(), ['child-6.mjs', 'child-7.mjs', 'child-8.mjs'])
+  assert.equal((await dispatch('pstack_collaboration', { action: 'finish', groupId: writeGroup, summary: 'Three real concurrent writes observed by exact file' })).value.status, 'awaiting-user')
+  panel.select(parent.id, writeGroup, 'child-8')
+  writeBarrier = undefined
   // Revoke after the wrapper prepared its binding: the inner native tool must
   // re-read host authorization rather than trusting a stale successful check.
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -222,13 +243,13 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const revoked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(revoked.isError, true)
   assert.match(revoked.error.message, /授权阻止|not allowed/)
-  assert.equal(starts, 5)
+  assert.equal(starts, 8)
   routes = []
   const blocked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(blocked.isError, true)
-  assert.equal(starts, 5)
+  assert.equal(starts, 8)
   parent.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
   assert.equal((await dispatch('pstack_subagent', args)).isError, true)
-  assert.equal(starts, 5)
+  assert.equal(starts, 8)
   assert.equal(agentEvents(ctx, agent) !== undefined, true)
 })
