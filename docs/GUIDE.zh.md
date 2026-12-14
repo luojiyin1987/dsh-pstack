@@ -60,7 +60,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 ### 退出模式
 
-`/pstack-off` 是不带参数的原生命令：等待 Agent 空闲、记录退出、结束工作纪律。达到 `exitCompactMinTokens` 门槛时尝试一次原生历史压缩，默认 8000 Token；短对话跳过。宿主未暴露压缩服务或压缩失败会明确报告，退出仍生效。随后继续使用当前 Agent。退出不会撤销已记录的模型授权。
+`/pstack-off` 是不带参数的原生命令：等待 Agent 空闲、记录退出、结束工作纪律。启用 `billion-context` 时优先使用其上下文压缩：退出指令保存一次性规则，下一条请求由当前 Agent 先调用 `acp_status`、`compress`，再检查结果；没有可压缩范围则跳过，工具不可用或失败则说明并保留历史继续处理，不叠加原生压缩。退出命令本身不会额外启动模型，也不会声称已经压缩。未启用该插件时，达到 `exitCompactMinTokens` 门槛才尝试一次原生历史压缩，默认 8000 Token；短对话跳过。宿主未暴露压缩服务或压缩失败会明确报告，退出仍生效。随后继续使用当前 Agent。退出不会撤销已记录的模型授权。
 
 ## 设置
 

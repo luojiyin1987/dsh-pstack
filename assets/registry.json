@@ -212,7 +212,7 @@
     },
     {
       "name": "pstack-off",
-      "description": "Leave pstack mode and continue with the current agent. The native host command waits for idle and compacts long history once; short conversations skip summarization.",
+      "description": "Leave pstack mode and continue with the current agent. Prefer billion-context compression when enabled; otherwise the native command compacts long history once.",
       "group": "skill",
       "body": "skills/pstack-off/SKILL.md",
       "resourceBase": "skills/pstack-off/",

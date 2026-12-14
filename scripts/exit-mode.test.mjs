@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { registerExitCommand, EXIT_INSTRUCTION } from '../lib/exit-mode.mjs'
+import { registerExitCommand, EXIT_INSTRUCTION, BILLION_CONTEXT_RULE } from '../lib/exit-mode.mjs'
 import { apply } from '../index.js'
 
 function fixture({ tokens = 16000, idle = Promise.resolve(), compact, threshold, missing = [], aliases = [] } = {}) {
@@ -88,6 +88,58 @@ test('large system prompts do not force a short conversation to summarize', asyn
   const f = fixture({ tokens: 100 })
   assert.match((await f.invoke()).text, /跳过压缩/)
   assert.deepEqual(f.calls, ['user/message', 'flush'])
+})
+
+test('billion-context tools take precedence over native compaction without starting a model turn', async () => {
+  for (const tokens of [100, 16000]) {
+    const f = fixture({ tokens })
+    f.services.tools = { get: name => ['acp_status', 'compress'].includes(name) ? {} : undefined }
+    f.services.tokenMeter.measure = () => { throw new Error('native meter must not be used for proxy history') }
+    f.agent.followup = () => assert.fail('exit must not start an extra model turn')
+    const result = await f.invoke()
+    assert.equal(result.kind, 'success')
+    assert.match(result.text, /billion-context/)
+    assert.match(result.text, /下一条请求前/)
+    assert.match(result.text, /尚未执行压缩/)
+    assert.equal(result.sourceEventSeq, undefined)
+    assert.ok(f.messages.at(-1).content[0].text.includes(BILLION_CONTEXT_RULE))
+    assert.deepEqual(f.calls, ['user/message', 'flush'])
+    await f.invoke()
+    assert.equal(f.calls.filter(call => call === 'user/message').length, 1)
+  }
+})
+
+test('billion-context gate prevents native fallback when its tools are not ready', async () => {
+  const f = fixture({ missing: ['tokenMeter', 'compaction'] })
+  f.services.biliBasicCompactionPolicy = { owner: 'billion-context' }
+  const result = await f.invoke()
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /billion-context/)
+  assert.match(f.messages.at(-1).content[0].text, /tools are unavailable or fail/)
+  assert.deepEqual(f.calls, ['user/message', 'flush'])
+})
+
+test('agent-scoped ACP tools are detected and an automatic or legacy exit receives the rule once', async () => {
+  const f = fixture()
+  f.messages.push({ role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off' },
+    content: [{ type: 'text', text: 'Automatic per-task exit; no compression.' }] })
+  f.agent.ctx = { get: key => key === 'tools' ? { get: (name, agent) => {
+    assert.equal(agent, f.agent)
+    return ['acp_status', 'compress'].includes(name) ? {} : undefined
+  } } : undefined }
+  const result = await f.invoke()
+  assert.match(result.text, /billion-context/)
+  assert.ok(f.messages.at(-1).content[0].text.includes(BILLION_CONTEXT_RULE))
+  await f.invoke()
+  assert.deepEqual(f.calls, ['user/message', 'flush', 'flush'])
+})
+
+test('an unrelated compress tool does not disable native compaction', async () => {
+  const f = fixture()
+  f.services.tools = { get: name => name === 'compress' ? {} : undefined }
+  f.services.biliBasicCompactionPolicy = { owner: 'another-plugin' }
+  assert.match((await f.invoke()).text, /16000 → 500/)
+  assert.deepEqual(f.calls, ['user/message', 'compact', 'flush'])
 })
 
 test('busy turns finish before exit is appended; duplicate invocations share the operation', async () => {

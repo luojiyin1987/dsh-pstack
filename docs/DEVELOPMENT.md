@@ -65,7 +65,7 @@ Command semantics follow the [npm pack documentation](https://docs.npmjs.com/cli
 - `lib/detect-models.mjs`: configuration and local CLI discovery; credential values are not returned.
 - `lib/mode-state.mjs`: exact-session mode tracking from committed skill instructions; restoration never grants permission.
 - `lib/entry-authorization.mjs`: one pending validation job per session; entry consent writes only the first host policy, catches failures and exposes the result to preflight.
-- `lib/mode-command.mjs` and `lib/exit-mode.mjs`: native exit lifecycle, cancellation, idle waiting and optional compaction.
+- `lib/mode-command.mjs` and `lib/exit-mode.mjs`: native exit lifecycle, cancellation, idle waiting and optional compaction. Explicit exit prefers enabled billion-context (`biliBasicCompactionPolicy.owner` or agent-visible `acp_status`/`compress`): persist a one-time instruction for the next ordinary model turn, without native compaction or an extra model turn. A prior automatic/legacy exit gets this instruction once when explicitly requested. This adapter follows the installed billion-context 0.1.219 native tool and gate contract; it imports no proxy internals and does not modify proxy configuration. Native registry tests validate selection, persistence and idempotency, not live compression quality.
 - `lib/session-runtime.mjs`: route preflight, delegation guards, actual model participation, explicit fallback and closeout.
 - `lib/project-checks.mjs` and `lib/verification.mjs`: prerequisites, fingerprints, decision checks and independent CLI review.
 - `lib/collaboration.mjs`: optional panel tool and public child lifecycle/stream capture; execution still belongs to normal subagent tools.

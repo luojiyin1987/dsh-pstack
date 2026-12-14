@@ -1,6 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
+
+test('native command and tool registries persist the ACP rule without dispatching a model or replacing history', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
+  const host = name => import(pathToFileURL(`${process.env.DSH_HOST_MODULE_ROOT}/${name}/lib/index.js`).href)
+  const { Context } = await host('cordis')
+  const { CommandRuntime } = await host('dsh-commands')
+  const { SessionStore } = await host('dsh-session-store')
+  const { SessionDataService, ArraySessionData } = await host('dsh-session-data')
+  const { buildSessionHeader } = await host('dsh-session')
+  const { ToolsService } = await host('dsh-tools')
+  const { NativeToolRegistry } = await host('dsh-tool-registry-native')
+  const { registerExitCommand, BILLION_CONTEXT_RULE } = await import('../lib/exit-mode.mjs')
+  const ctx = new Context(), data = new SessionDataService(ctx), sessions = new SessionStore(ctx)
+  await Promise.resolve()
+  ctx.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0, getContextOrder: () => 0, context: () => () => {} })
+  const tools = new ToolsService(ctx); tools.setRoot(new NativeToolRegistry())
+  for (const name of ['compress', 'acp_status']) tools.register({ name, description: 'Offline ACP registry fixture',
+    parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: () => assert.fail('The exit command only saves a rule; the next model turn calls ACP') })
+  const commands = new CommandRuntime(ctx)
+  const session = sessions.prepare(new ArraySessionData({ header: buildSessionHeader('billion-exit'), events: [], inheritedEventCount: 0 }, data), { mode: 'create' })
+  sessions.enter(session); sessions.announce(session)
+  session.append('user/message', { id: 'entry', role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' }, content: [{ type: 'text', text: 'Preserve pending work' }] }, { surfaceOp: 'append' })
+  const agent = { id: session.id, sessionId: session.id, ctx, session, whenIdle: async () => {},
+    followup: () => assert.fail('No extra model turn') }
+  let flushes = 0
+  registerExitCommand({ get: key => key === 'sessions' ? { flush: async () => { flushes++ } }
+    : key === 'compaction' ? { compactNow: () => assert.fail('ACP owns compression') } : ctx.get(key), effect: () => {} })
+  for (let i = 0; i < 2; i++) {
+    const outcome = await commands.execute(agent, '/pstack-off', [], new AbortController().signal)
+    assert.equal(outcome.result.kind, 'success', JSON.stringify(outcome))
+  }
+  const messages = session.deriveMessages()
+  assert.equal(messages.length, 2)
+  assert.ok(messages.at(-1).content[0].text.includes(BILLION_CONTEXT_RULE))
+  assert.equal(messages.at(-1).source.name, 'pstack-off')
+  assert.equal(flushes, 2)
+})
+
 test('native DSH compactor replaces history and retains the exit instruction', {skip: !process.env.DSH_HOST_MODULE_ROOT}, async t => {
   const root = process.env.DSH_HOST_MODULE_ROOT.replace(/\/?$/, '/')
   const host = name => import(pathToFileURL(root + name + '/lib/index.js').href)

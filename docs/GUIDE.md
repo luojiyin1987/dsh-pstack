@@ -58,7 +58,7 @@ Authorization does not prove execution or adapter support for explicit model sel
 
 ### Exit the workflow
 
-`/pstack-off` is a native command without arguments. It waits for idle, records exit and attempts one native compaction when history exceeds `exitCompactMinTokens` (8000 tokens by default). Short histories skip compaction. Missing host services or failures are reported while exit still succeeds. Follow-up work uses the same agent. Exiting does not revoke the recorded model policy.
+`/pstack-off` is a native command without arguments. It waits for idle and records exit. With billion-context enabled, it saves a one-time rule for the current agent to run `acp_status`, compress eligible consumed ranges with `compress`, and confirm the result before answering the next request. No eligible range means skip; unavailable or failing tools mean report and continue with retained history. Native compaction is not stacked with ACP. The command starts no extra model turn and does not claim compression already happened. Without billion-context, it attempts one native compaction when history exceeds `exitCompactMinTokens` (8000 tokens by default); short histories skip compaction. Missing host services or failures are reported while exit still succeeds. Follow-up work uses the same agent. Exiting does not revoke the recorded model policy.
 
 ## Settings
 
