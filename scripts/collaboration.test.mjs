@@ -65,6 +65,35 @@ function fixture(options = {}) {
   return { ctx, emit, session, parent, panel, call, startChild, endChild, dispatch, guards, tool: () => tool, registration: () => registration, sent, failSend: () => { sendError = true } }
 }
 
+for (const legacyHooks of [false, true]) test(`readonly rejection takes priority over quota and consumes no participant slot (legacy=${legacyHooks})`, async () => {
+  const f = fixture({ discussionAgents: 2, legacyHooks })
+  await f.call({ action: 'start', title: 'GUARD-2-SLOTS-V2', participants: 2 })
+  const first = f.startChild('first')
+  first.header.agentPreset = 'pstack-readonly'
+  const attempt = () => f.dispatch({ name: 'nested' }, async () => assert.fail('nested child must not start'), first, 'pstack_delegate')
+  assert.equal((await attempt()).error.info.code, 'PSTACK_READONLY')
+  f.endChild(first.id)
+  const second = await f.dispatch({ name: 'second' }, async () => { f.startChild('second'); return { isError: false } }, f.parent, 'pstack_delegate')
+  assert.equal(second.isError, false)
+  assert.equal((await attempt()).error.info.code, 'PSTACK_READONLY')
+  f.endChild('second')
+  assert.equal((await f.dispatch({ name: 'third' }, async () => assert.fail('quota must remain enforced'))).error.info.code, 'PSTACK_PARTICIPANT_LIMIT')
+  assert.equal((await f.call({ action: 'finish', groupId: 'panel-1', summary: 'Two legitimate participants only' })).status, 'completed')
+})
+
+for (const codeChanged of [false, true]) test(`automatic closeout infers read-only scope for policy observations but retains changed-code checks (changed=${codeChanged})`, async () => {
+  const calls = [], audit = { codeChanged, verificationRequired: false, verification: null, issues: [{ kind: 'policy', code: 'PSTACK_READONLY', message: 'Readonly boundary enforced' }] }
+  const runtime = { query: () => audit, closeout: async (_agent, kind) => {
+    calls.push(kind); audit.closeout = { kind, verdict: codeChanged ? 'NOT_VERIFIED' : 'VERIFIED' }
+  } }
+  const f = fixture({ discussionAgents: 1, runtime })
+  await f.call({ action: 'start', title: 'Policy-only closeout' })
+  f.startChild('researcher'); f.endChild('researcher')
+  const result = await f.call({ action: 'finish', groupId: 'panel-1', summary: 'Research completed' })
+  assert.deepEqual(calls, [codeChanged ? 'code' : 'read-only'])
+  assert.equal(result.status, codeChanged ? 'not-verified' : 'completed')
+})
+
 for (const legacyHooks of [false, true]) test(`discussion cap reserves concurrent startups and refuses the fourth participant before execution (legacy=${legacyHooks})`, async () => {
   const f = fixture({ discussionAgents: 3, legacyHooks })
   await f.call({ action: 'start', title: 'Three coder limit' })

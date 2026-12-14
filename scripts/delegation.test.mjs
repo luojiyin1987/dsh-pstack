@@ -95,15 +95,15 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   ctx.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 0, getContextOrder: () => 0, context: () => () => {} })
   const tools = new ToolsService(ctx)
   tools.setRoot(new NativeToolRegistry())
-  let routes = [{ provider: 'demo', model: 'code' }], starts = 0
+  let routes, starts = 0
   ctx.provide('subagentModelSelection', { allowedRoutes: () => routes, defaultRoute: () => undefined })
   ctx.provide('llm', { resolveModelInfo: async () => ({ reasoning: { efforts: [] } }), resolveCallConfig: async () => ({}) })
   ctx.provide('agentPresets', {})
   ctx.provide('sandboxPolicy', {})
-  applyResearchPolicy(ctx)
   const provider = { name: 'spawn', capabilities: { agentOptions: true, agentPreset: true, depthLimit: true } }
   ctx.provide('subagents', { getProvider: () => provider, resolveMaxDepth: value => value ?? 2, maxActiveSubagents: 5,
     async startActivation(spec) {
+      assert.equal(spec.agentOptions, undefined, 'inherited entries must not inject provider/model or effort')
       starts++
       const child = create(`child-${starts}`, { origin: 'subagent', parentSession: spec.parent.session.id, agentPreset: spec.agentPreset ?? 'standard' })
       ctx.emit('agent/created', { agent: { session: child, ctx } })
@@ -120,12 +120,14 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const agent = { id: 'journey-parent', sessionId: parent.id, session: parent, ctx, model: { current: () => ({ provider: 'demo', model: 'code' }) }, options: { provider: 'demo', model: 'code' } }
   const sent = []
   ctx.provide('agents', { get: () => ({ send: value => sent.push(value) }) })
-  const settings = normalizeConfig({ models: { 'judgment-and-prose': 'demo/code' }, discussionAgents: 1, humanConfirmation: true })
+  const settings = normalizeConfig({ models: { 'judgment-and-prose': 'inherit', 'bug-fix': 'demo/code' }, discussionAgents: 2, humanConfirmation: true })
   const runtime = registerSessionRuntime(ctx, settings)
   const panel = registerCollaboration(ctx, { ...settings, runtime })
+  // Real preset policy mounts after the root's quota/audit guards.
+  applyResearchPolicy(ctx)
   assert.equal(registerDelegation(ctx, runtime), true)
-  const dispatch = async (name, args) => {
-    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${name}-${starts}`, name, arguments: JSON.stringify(args) }], agent, signal: new AbortController().signal })
+  const dispatch = async (name, args, owner = agent) => {
+    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${name}-${starts}`, name, arguments: JSON.stringify(args) }], agent: owner, signal: new AbortController().signal })
     return batch.results[0].result
   }
   const group = (await dispatch('pstack_collaboration', { action: 'start', title: 'Native user journey', participants: 1 })).value.groupId
@@ -142,22 +144,55 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   assert.equal((await dispatch('pstack_subagent', args)).isError, true)
   panel.select(parent.id, group, 'child-1')
   assert.equal(sent.length, 1)
+
+  await agentEvents(ctx, agent).waterfall('agent/pre-step', { agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+  const pair = (await dispatch('pstack_collaboration', { action: 'start', title: 'GUARD-2-SLOTS-V2', participants: 2 })).value.groupId
+  const inherited = { ...args, name: 'guard-check-1' }
+  assert.equal((await dispatch('pstack_subagent', inherited)).isError, false)
+  const probe = { session: sessions.get('child-2'), ctx, id: 'child-2', sessionId: 'child-2' }
+  const nested = await dispatch('pstack_delegate', { description: 'Probe nested delegation', prompt: 'Do not start', name: 'nested-probe' }, probe)
+  assert.equal(nested.error?.info?.code, 'PSTACK_READONLY')
+  assert.equal(starts, 2)
+  const wrappedNested = await dispatch('pstack_subagent', { ...inherited, name: 'nested-wrapper-probe' }, probe)
+  assert.equal(wrappedNested.error?.info?.code, 'PSTACK_READONLY')
+  assert.equal(starts, 2)
+  const second = await dispatch('pstack_subagent', { ...inherited, name: 'guard-check-2' })
+  assert.equal(second.isError, false, JSON.stringify(second))
+  assert.equal(second.value.route, 'inherit')
+  assert.equal(starts, 3)
+  const full = await dispatch('pstack_delegate', { description: 'Probe readonly before full quota', prompt: 'Do not start' }, probe)
+  assert.equal(full.error?.info?.code, 'PSTACK_READONLY')
+  assert.ok(full.content.some(block => block.text?.includes('[PSTACK_READONLY]')))
+  assert.equal(starts, 3)
+  const overQuota = await dispatch('pstack_subagent', { ...inherited, name: 'over-quota' })
+  assert.equal(overQuota.isError, true)
+  assert.match(overQuota.error.message, /本阶段最多 2 个 Agent/)
+  assert.equal(starts, 3)
+  assert.equal((await dispatch('pstack_collaboration', { action: 'finish', groupId: pair, summary: 'Permission rejection consumed no slot and both inherited entries succeeded' })).value.status, 'awaiting-user')
+  const audit = runtime.query(parent.id).closeout
+  assert.equal(audit.kind, 'read-only')
+  assert.equal(audit.verdict, 'VERIFIED', JSON.stringify(audit))
+  assert.equal(audit.fallbackReason, '')
+  assert.equal(audit.issues.some(issue => issue.kind === 'routing'), false)
+  assert.ok(audit.issues.some(issue => issue.kind === 'policy' && issue.code === 'PSTACK_READONLY'))
+  panel.select(parent.id, pair, 'child-3')
+  assert.equal((await dispatch('pstack_closeout', { kind: 'read-only' })).value.kind, 'read-only')
   // Revoke after the wrapper prepared its binding: the inner native tool must
   // re-read host authorization rather than trusting a stale successful check.
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name === 'pstack_delegate') routes = []
     return next()
   })
-  const revoked = await dispatch('pstack_subagent', args)
+  const revoked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(revoked.isError, true)
   assert.match(revoked.error.message, /授权阻止|not allowed/)
-  assert.equal(starts, 1)
+  assert.equal(starts, 3)
   routes = []
-  const blocked = await dispatch('pstack_subagent', args)
+  const blocked = await dispatch('pstack_subagent', { ...args, binding: 'bug-fix' })
   assert.equal(blocked.isError, true)
-  assert.equal(starts, 1)
+  assert.equal(starts, 3)
   parent.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
   assert.equal((await dispatch('pstack_subagent', args)).isError, true)
-  assert.equal(starts, 1)
+  assert.equal(starts, 3)
   assert.equal(agentEvents(ctx, agent) !== undefined, true)
 })

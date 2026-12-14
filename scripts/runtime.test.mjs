@@ -71,6 +71,46 @@ test('preflight uses live parent selection and preserves namespaced model ids', 
   assert.deepEqual((await preflightSession(f.ctx, namespaced, f.agent)).roles['bug-fix'].invocation, { provider: 'deepseek', model: 'family/model' })
 })
 
+test('readonly policy denials do not poison a later inherited binding or read-only closeout', async t => {
+  const f = await fixture(t)
+  const signal = new AbortController().signal
+  await f.hooks.get('agent/pre-step')[0]({ agent: f.agent, signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+  const child = f.session('readonly-probe', 'parent')
+  child.header.agentPreset = 'pstack-readonly'
+  f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'probe-run' })
+  f.emit('tools/result', { agent: { session: child }, name: 'pstack_delegate', arguments: {} }, {
+    isError: true, error: { message: '只读研究代理不能写入文件或继续委派。', info: { code: 'PSTACK_READONLY' } },
+  })
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal((await f.before({})).kind, 'allow')
+  const report = await f.call('pstack_closeout', { kind: 'read-only' })
+  assert.equal(report.kind, 'read-only')
+  assert.equal(report.verdict, 'VERIFIED')
+  assert.equal(report.fallbackReason, '')
+  assert.ok(report.issues.some(item => item.kind === 'policy' && item.code === 'PSTACK_READONLY' && item.actor === child.id))
+  assert.equal(report.issues.some(item => item.kind === 'routing'), false)
+
+  // A genuine model-route failure still blocks an inherited retry after preflight.
+  f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: { provider: 'blocked', model: 'route' } }, {
+    isError: true, error: { message: 'Model route not allowed', info: { code: 'MODEL_ROUTE_NOT_ALLOWED' } },
+  })
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal((await f.before({})).kind, 'deny')
+  assert.equal((await f.call('pstack_closeout', { kind: 'read-only' })).verdict, 'NOT_VERIFIED')
+})
+
+test('a readonly error code without the readonly caller boundary is not downgraded to an observation', async t => {
+  const f = await fixture(t)
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: {} }, {
+    isError: true, error: { message: '[PSTACK_READONLY] Untrusted backend error', info: { code: 'PSTACK_READONLY' } },
+  })
+  const issues = f.runtime.query('parent').issues
+  assert.equal(issues.some(item => item.kind === 'policy'), false)
+  assert.ok(issues.some(item => item.kind === 'routing'))
+  assert.equal((await f.before({})).kind, 'deny')
+})
+
 test('global catalogue success does not authorize a session; blocked and empty pools differ', async t => {
   const f = await fixture(t)
   const catalogue = await routeHealth(f.ctx, f.settings)
