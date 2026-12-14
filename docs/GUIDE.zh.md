@@ -62,6 +62,8 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 ## 设置
 
+设置页保留原有分工、模型池、协作及 CLI。未保存修改保留为浏览器本地草稿，刷新或返回页面可恢复；关闭/刷新时浏览器会尝试提醒。保存采用版本校验，其他页面或进程已修改设置时拒绝覆盖并保留草稿。“重新读取”需确认放弃修改后才读取最新值。
+
 页面按模型分工、模型池、协作和独立评审分区。本地 CLI 路径默认折叠；修改完成后点击“保存设置”。
 
 ### 健康度检查
@@ -89,6 +91,12 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 `Aliases` 为逗号分隔的入口别名；`Auto-invoke` 默认关闭。协作档位 `gated` 在声明后持续生效；`per-task` 在主任务结束后自动退出，下一条普通请求不再注入预检，本任务的运行工具也停用；`always` 允许预先协作。等待子代理或用户选择时保留任务作用域，选择后的继续处理完成才结束。自动退出不压缩历史。旧宿主的自动授权只由实际提交的入口触发；显式 `/pstack-off` 在所有档位下均优先。
 
 `Decision log` 默认 `decisions.tsv`，只追加；`Verification bar=strict` 要求贴出命令输出证明完成。
+
+## 统一委派与只读研究
+
+优先使用 `pstack_subagent`，传入角色或模型池 `binding`、任务说明 `description`、独立完整的 `prompt`，可选 `name`、合格的 `route` 和公开的 `fallbackReason`。工具内部复用预检，再通过 DSH 原生管线启动子代理，无需先重复调用一次预检。
+
+默认 `access=read-only`，使用独立研究预设，允许读取，拒绝写入、沙箱提权与继续委派。实施任务须显式设置 `access=workspace-write`，沿用父代理原生预设和权限，不会扩大权限。宿主模型授权、审批、人数限制与实际执行审计继续生效。缺失原生入口或只读预设时明确报错，不启动可写替代。手动原生委派/降级诊断仍可使用下面的预检步骤。
 
 ## 并行展示与交付
 

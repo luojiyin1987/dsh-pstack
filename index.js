@@ -20,6 +20,7 @@ import { registerConfigRoute } from './lib/settings-route.mjs'
 import { registerModeTracking } from './lib/mode-state.mjs'
 import { registerCollaboration } from './lib/collaboration.mjs'
 import { registerSessionRuntime } from './lib/session-runtime.mjs'
+import { registerDelegation } from './lib/delegation.mjs'
 import { scanLocalClis } from './lib/detect-models.mjs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -252,6 +253,7 @@ export function apply(ctx, config) {
   const entryAuthorization = registerModeTracking(ctx, settings)
   const runtime = registerSessionRuntime(ctx, settings, entryAuthorization)
   const collaboration = registerCollaboration(ctx, { ...settings, runtime })
+  registerDelegation(ctx, runtime)
   const nativeExit = registerExitCommand(ctx, settings)
   ctx.skills.registerProvider(() => createProvider(ctx, settings, nativeExit, collaboration, runtime))
   registerConfigRoute(ctx, settings, collaboration, runtime)

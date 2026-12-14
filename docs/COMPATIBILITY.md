@@ -6,14 +6,16 @@
 
 | Area | Documented baseline and boundary |
 | --- | --- |
-| Native integration | DSH 0.2.2-rc.5; offline tests with deterministic model metadata and responses |
-| Settings and mode mark | Browser client fixtures plus earlier installed-app checks; not a new live-window acceptance test |
+| Native integration | Current DSH 0.3.0-rc.1 pipeline tests; historical 0.2.2-rc.5 coverage below |
+| Settings and mode mark | 0.61.0 real isolated Web settings acceptance plus existing browser fixtures; scope in the acceptance record |
 | Discussion | Native conversation grouping contract; tool-panel fallback when the conversation service is absent |
 | Exit compaction | Requires optional host services; exit still works when compaction is unavailable |
 | Independent review | Codex CLI adapter; other adapters report unsupported |
 | Persistence | Panel and audit state clear on plugin reload; original assistant history remains |
 
 The baseline below describes existing evidence, not a compatibility promise for every Harness release. Source version: [package.json](../package.json). Installation and user-facing behavior: [user guide](GUIDE.md).
+
+Version 0.61.0 adds [repeatable real-host/browser acceptance](ACCEPTANCE.md) and a [dated result](acceptance/2026-12-14.md). The complete native bundle supplies pstack_delegate and a pstack-readonly preset. Unified delegation uses the native tool pipeline, not a direct startActivation call. A missing preset or native entry is a visible failure. Current support requires DSH 0.3; the old authorization description below is historical and does not grant permission on current hosts.
 
 ## Tested contract
 
@@ -28,6 +30,8 @@ Introduced in 0.56.0, independent discussion rows use `uiConversation.events.reg
 The row anchor can be reconstructed from ordinary tool events, but the live participant content remains memory-only as documented below; this change does not introduce durable panel replay after host restart.
 
 ## Model authorization dependency
+
+The remainder of this section documents the historical 0.2 contract. Current 0.3 uses live subagentModelSelection settings; see the 0.3 boundary below.
 
 DSH records a log-only `subagent/model-selection-policy` event whose payload is **allowedModels**, an array of nonempty `{ provider, model }` pairs. It is a registered host event, unlike custom `pstack/*` types. The event does not enter model-facing history.
 

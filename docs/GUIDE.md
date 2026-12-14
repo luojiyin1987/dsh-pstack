@@ -62,6 +62,8 @@ Authorization does not prove execution or adapter support for explicit model sel
 
 ## Settings
 
+The settings page retains roles, pools, collaboration and CLI fields. Unsaved edits are kept as a browser-local draft for reload/navigation recovery; browsers may warn on refresh/close. Saves carry a revision checked under the host's configuration locks. A stale page cannot overwrite a newer save. Reloading server values requires confirmation before discarding a dirty draft.
+
 The page groups model roles, pools, collaboration and independent review. Local CLI paths are collapsed by default. Apply changes with “保存设置” (Save settings).
 
 ### Health checks
@@ -89,6 +91,10 @@ Roles can also use `cli:<id>` with a discovered executable or explicit path over
 `Aliases` is a comma-separated list; `Auto-invoke` defaults off. The `gated` collaboration setting applies after declaration, `per-task` limits the instructed discipline to the declared task, and `always` allows earlier collaboration. **Only an actual committed entry instruction triggers automatic authorization**, even with `always` enabled. Explicit exit ends the discipline until re-entry.
 
 `Decision log` defaults to the append-only `decisions.tsv`; strict verification requires command output with completion claims.
+
+## Unified delegation and research
+
+Prefer `pstack_subagent(binding, description, prompt)` with an optional name, eligible route and explicit fallback reason. It prepares the binding internally and dispatches through the native DSH policy/approval/guard pipeline. Default `access=read-only` selects an isolated research preset that refuses writes, escalation and further delegation. Implementation must explicitly choose `access=workspace-write`, retaining the parent's native preset and permissions without widening them. Missing native support fails visibly. The manual preflight procedure below remains available for diagnosis and legacy callers.
 
 ## Collaboration and delivery
 

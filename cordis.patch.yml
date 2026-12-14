@@ -1,6 +1,7 @@
 # dsh-pstack bundle patch.
 #
-# One row: a bundled skill provider. The provider registers `pstack` (the mode),
+# The root row provides skills/settings; two native rows provide a guarded
+# delegation tool and an isolated read-only preset. The provider registers `pstack` (the mode),
 # an optional alias, and every skill listed in assets/registry.json. Each skill's
 # resource base is its own directory, so playbooks, references, and scripts stay
 # out of the first-turn catalog and load on demand.
@@ -19,4 +20,45 @@
         decisionLog: decisions.tsv
         verificationBar: standard
         exitCompactMinTokens: 8000
+
+    # Native authorization, approvals, cancellation and guards remain in force.
+    - id: pstack-native-delegate
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: pstack_delegate
+        modelSelection: true
+        allowedAgentPresets: [pstack-readonly]
+        maxDepth: 2
+
+    - id: pstack-readonly-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: pstack-readonly
+        name: 只读研究
+        description: 只读研究与评审；禁止文件写入，Shell 由宿主只读沙箱约束。
+        plugins:
+          - id: tool-registry
+            name: '@deepseek-ai/dsh-tool-registry-native'
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: Read-only pstack research/review delegate. Read, search and report evidence. Never modify files, request write escalation, or delegate work. Report denied operations honestly. Return a concise conclusion with file/test evidence.
+          - id: file-tools
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+          - id: search-tools
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: powershell
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: read-only-policy
+            name: '@zzalancelot/dsh-pstack/research-policy'
 

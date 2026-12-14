@@ -19,6 +19,7 @@
 | 文档 / Document | 权威范围 / Scope |
 | --- | --- |
 | [开发说明](DEVELOPMENT.md) | 环境、检查命令、npm 打包与 CI、模块职责和实现约定 / Setup, packaging, CI and implementation contracts |
+| [用户路径验收](ACCEPTANCE.md) | 隔离真实 DSH/浏览器验收、复跑命令与人工模型检查 / Reproducible user journeys |
 | [DSH 移植映射](../assets/references/dsh-mapping.md) | 上游能力在 DSH 中的实现或替代方式 / Mapping upstream primitives to DSH |
 | [资源覆盖](../assets/references/coverage.md) | 随包技能与资源的覆盖情况 / Bundled resource coverage |
 | [上游指南](../assets/guides/README.md) | 保留的 pstack 参考材料 / Preserved upstream references |

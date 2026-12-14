@@ -12,6 +12,7 @@ import { projectChecks, projectFingerprint, projectFingerprintSync, nodeEnvironm
 import { verifyProject, runReviewer } from '../lib/verification.mjs'
 import { registerCollaboration } from '../lib/collaboration.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
+import { configRevision } from '../lib/settings-persistence.mjs'
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-runtime-'))
@@ -59,6 +60,16 @@ if(mode!=='empty') await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'
   const before = args => hooks.get('tools/pre-execute')[0]({ agent, name: 'subagent', arguments: args }, async () => ({ kind: 'allow' }))
   return { cwd, settings, ctx, hooks, definitions, store, session, parent, agent, runtime, call, emit, before, binary }
 }
+
+test('preflight uses live parent selection and preserves namespaced model ids', async t => {
+  const f = await fixture(t)
+  f.agent.model = { current: () => ({ provider: 'deepseek', model: 'pro' }) }
+  const live = normalizeConfig({ models: { 'bug-fix': 'deepseek/pro' } })
+  assert.equal((await preflightSession(f.ctx, live, f.agent)).roles['bug-fix'].status, 'available')
+  f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'deepseek', model: 'family/model' }] })
+  const namespaced = normalizeConfig({ models: { 'bug-fix': 'deepseek/family/model' } })
+  assert.deepEqual((await preflightSession(f.ctx, namespaced, f.agent)).roles['bug-fix'].invocation, { provider: 'deepseek', model: 'family/model' })
+})
 
 test('global catalogue success does not authorize a session; blocked and empty pools differ', async t => {
   const f = await fixture(t)
@@ -536,7 +547,7 @@ test('the settings API saves scanned or custom CLI overrides while retaining ext
   registerConfigRoute({ fiber: { entry: {} }, effect: () => {}, get: name => name === 'webServer'
     ? { register: spec => { handler = spec.handler } }
     : name === 'configEditor' ? { edit: async (_entry, change) => { saved = change(current) } } : f.ctx.get(name) }, f.settings)
-  const payload = { cliPaths: { 'fixture-reviewer': f.binary }, verificationCli: 'fixture-reviewer' }
+  const payload = { revision: configRevision(current), cliPaths: { 'fixture-reviewer': f.binary }, verificationCli: 'fixture-reviewer' }
   const req = { method: 'POST', url: '/api/dsh-pstack/config', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(payload)) } }
   let status
   await handler(req, { writeHead: value => { status = value }, end: () => {} })

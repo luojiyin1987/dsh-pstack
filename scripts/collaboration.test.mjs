@@ -3,6 +3,7 @@ import test from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { registerCollaboration } from '../lib/collaboration.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
+import { configRevision } from '../lib/settings-persistence.mjs'
 import { normalizeConfig, renderSettings } from '../lib/settings.mjs'
 
 function fixture(options = {}) {
@@ -211,6 +212,7 @@ test('settings API validates integer discussion counts and selection API binds s
   registerConfigRoute({ ...f.ctx, fiber: { entry: {} }, effect() {}, get: key => key === 'webServer' ? { register: spec => { handler = spec.handler } }
     : key === 'configEditor' ? { edit: async (_entry, change) => { saved = change({}) } } : f.ctx.get(key) }, normalizeConfig({}), f.panel)
   const request = async (url, body) => {
+    if (url.endsWith('/config')) body = { revision: configRevision({}), ...body }
     let status, data
     await handler({ method: 'POST', url, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
       { writeHead: code => { status = code }, end: bytes => { data = JSON.parse(bytes) } })

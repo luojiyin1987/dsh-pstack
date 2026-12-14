@@ -4,6 +4,10 @@ This is the shared routing procedure for the main agent, workers and bundled wor
 
 ## Resolve before delegation
 
+Prefer `pstack_subagent` when available: pass `binding`, `description`, a self-contained `prompt`, and optional `name`, eligible `route` and explicit `fallbackReason`. It resolves and preflights the binding internally, then invokes DSH's native `pstack_delegate` through the policy/approval/guard pipeline. Do not call a separate preflight just to repeat the same check. Default `access` is `read-only` for research and review; choose `workspace-write` explicitly for implementation. Read-only uses the sandbox-enforced `pstack-readonly` preset. Missing presets or native pipeline support fail visibly, never by starting a writable replacement. The native host remains the model-authorization authority and the configured stage participant limit still applies.
+
+For legacy/native manual delegation or fallback inspection:
+
 1. The parent calls `pstack_preflight` with the intended role key or `pool:strong`, `pool:medium`, or `pool:weak`.
 2. Use `resolved.invocation` verbatim for a native child: explicit selection supplies both `provider` and `model`, plus `reasoning_effort` when present. `resolved.route=inherit` deliberately uses `{}` and omits all three selection fields. A CLI route is a separate process, never a native model slug.
 3. A pool exposes `eligible` candidates. To choose another eligible member, call preflight with the same `binding` and its exact `route`. This cannot select a route outside that binding or expand authorization. Current hosts read live model-selection settings; legacy hosts use their first session policy. Entering pstack never broadens an existing host policy. Choose different vendors when the workflow calls for them; report when no eligible diverse choice exists.

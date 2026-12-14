@@ -320,6 +320,15 @@ window.__ModuleLoader__.load({
         style: { display: 'inline-block', '--pstack-name-offset': `-${distance}px`, '--pstack-name-duration': `${Math.max(4, distance / 24)}s` } }, label))
     }
 
+    const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
+    const settingsDraft = config => ({
+      models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
+      efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
+      verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
+      collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
+      discussionAgents: config?.discussionAgents ?? 3,
+    })
+
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
@@ -331,6 +340,23 @@ window.__ModuleLoader__.load({
       const [suggesting, setSuggesting] = React.useState(false)
       const [poolDialog, setPoolDialog] = React.useState(null)
       const [health, setHealth] = React.useState({ key: '', checking: false, result: null, error: '' })
+      const [baseline, setBaseline] = React.useState(null)
+      const [reload, setReload] = React.useState(0)
+      const [recovery, setRecovery] = React.useState('')
+      const [pending] = React.useState(() => ({ saving: false }))
+      const dirty = baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline.draft)
+
+      React.useEffect(() => {
+        if (view === 'summary' || state.status !== 'ready' || baseline === null) return
+        try {
+          if (dirty) window.localStorage.setItem(SETTINGS_DRAFT_KEY, JSON.stringify({ draft, baseline }))
+          else window.localStorage.removeItem(SETTINGS_DRAFT_KEY)
+        } catch { /* browser storage may be disabled; the in-memory draft remains */ }
+        if (!dirty) return
+        const leave = event => { event.preventDefault(); event.returnValue = '' }
+        window.addEventListener?.('beforeunload', leave)
+        return () => window.removeEventListener?.('beforeunload', leave)
+      }, [view, state.status, draft, baseline, dirty])
 
       React.useEffect(() => {
         let alive = true
@@ -362,21 +388,22 @@ window.__ModuleLoader__.load({
             if (!alive) return
             setState({ status: 'ready', ...data })
             writeGate(data.config?.collaboration ?? 'gated')
-            setDraft({
-              models: { ...(data.config?.models ?? {}) },
-              pools: { ...(data.config?.pools ?? {}) },
-              efforts: { ...(data.config?.efforts ?? {}) },
-              cliPaths: { ...(data.config?.cliPaths ?? {}) },
-              verificationCli: data.config?.verificationCli ?? '',
-              extraClis: data.config?.extraClis ?? '',
-              collaboration: data.config?.collaboration ?? 'gated',
-              humanConfirmation: data.config?.humanConfirmation === true,
-              discussionAgents: data.config?.discussionAgents ?? 3,
-            })
+            const initial = settingsDraft(data.config)
+            let restored
+            try { restored = JSON.parse(window.localStorage.getItem(SETTINGS_DRAFT_KEY)) } catch { /* no draft */ }
+            if (view !== 'summary' && restored?.draft && restored.baseline?.revision && restored.baseline?.draft) {
+              setDraft(settingsDraft(restored.draft))
+              setBaseline(restored.baseline)
+              setRecovery(restored.baseline.revision === data.revision ? '已恢复未保存的草稿。' : '已恢复草稿；服务器设置已变化，保存将被阻止。请先核对并重新读取。')
+            } else {
+              setDraft(initial)
+              setBaseline({ draft: initial, revision: data.revision })
+              setRecovery('')
+            }
           })
           .catch((error) => alive && setState({ status: 'error', error: String(error) }))
         return () => { alive = false }
-      }, [])
+      }, [reload])
 
       if (view === 'summary') {
         const mapped = Object.entries(draft.models).filter(([, value]) => value && value !== 'inherit')
@@ -458,30 +485,27 @@ window.__ModuleLoader__.load({
         } catch { setHealth({ key: healthKey, checking: false, result: null, error: '检查失败，请重试' }) }
       }
 
-      const commit = () => {
+      const commit = async () => {
+        if (pending.saving || !dirty) return
+        pending.saving = true
         setSave('saving')
-        fetch(ROUTE, {
+        const submitted = { ...draft, extraClis: cliLines.join('\n') }
+        try {
+        const response = await fetch(ROUTE, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            models: draft.models,
-            pools: draft.pools,
-            efforts: draft.efforts,
-            cliPaths: draft.cliPaths,
-            verificationCli: draft.verificationCli,
-            extraClis: cliLines.join('\n'),
-            collaboration: draft.collaboration,
-            humanConfirmation: draft.humanConfirmation,
-            discussionAgents: draft.discussionAgents,
-          }),
+          body: JSON.stringify({ ...submitted, revision: baseline.revision }),
+          signal: AbortSignal.timeout(15000),
         })
-          .then((r) => r.json())
-          .then((data) => {
-            if (data.ok === true) writeGate(draft.collaboration ?? 'gated')
-            setSave(data.ok === true ? 'saved' : `error:${data.reason ?? JSON.stringify(data)}`)
-          })
-          .catch((error) => setSave(`error:${String(error)}`))
+        const data = await response.json()
+        if (!response.ok || data.ok !== true || !data.revision) throw new Error(data.reason ?? '保存未确认；草稿已保留，请核对服务器设置。')
+        writeGate(submitted.collaboration)
+        setBaseline({ draft: submitted, revision: data.revision })
+        setRecovery('')
+        setSave('saved')
+        } catch (error) { setSave(`error:${String(error.message ?? error)}`) }
+        finally { pending.saving = false }
       }
 
       // Pool columns share the form grid and one inline picker.
@@ -829,17 +853,24 @@ window.__ModuleLoader__.load({
             color: healthResult?.available ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, healthError || healthResult.message) : null),
 
           h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康检查会消耗少量模型 Token。'),
-          save === 'saved'
+          save === 'saved' && !dirty
             ? h('div', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '已保存')
             : null,
           save.startsWith('error:')
-            ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, save.slice(6))
+            ? h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, save.slice(6))
             : null,
+          recovery ? h('div', { role: 'status', style: S.muted }, recovery) : null,
+          dirty ? h('span', { style: S.muted }, '有未保存的修改') : null,
+          h('button', { type: 'button', style: S.ghost, disabled: save === 'saving', onClick: () => {
+            if (dirty && !window.confirm('放弃未保存的草稿并重新读取设置？')) return
+            try { window.localStorage.removeItem(SETTINGS_DRAFT_KEY) } catch { /* unavailable storage */ }
+            setState({ status: 'loading' }); setSave('idle'); setReload(value => value + 1)
+          } }, '重新读取'),
           h('button', {
             type: 'button',
             style: { ...S.primary, height: 36 },
             onClick: commit,
-            disabled: save === 'saving',
+            disabled: save === 'saving' || !dirty || !baseline?.revision,
           }, save === 'saving' ? '保存中…' : '保存设置'),
         ),
       ))

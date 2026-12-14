@@ -1,6 +1,6 @@
 {
   "name": "@zzalancelot/dsh-pstack",
-  "version": "0.60.1",
+  "version": "0.61.0",
   "description": "Task workflows and multi-model collaboration for DeepSeek Harness, with on-demand skills for planning, implementation, review and delivery verification.",
   "type": "module",
   "license": "MIT",
@@ -16,6 +16,7 @@
       "import": "./client.js",
       "default": "./client.js"
     },
+    "./research-policy": "./lib/research-policy.mjs",
     "./package.json": "./package.json"
   },
   "files": [
@@ -38,6 +39,8 @@
     "docs/GUIDE.zh.md",
     "docs/DEVELOPMENT.md",
     "docs/COMPATIBILITY.md",
+    "docs/ACCEPTANCE.md",
+    "docs/acceptance",
     "docs/DEFECT-entry-authorization.md",
     "docs/DEFECT-route-gate-2026-12-11.md"
   ],
@@ -74,6 +77,7 @@
     "check:client": "node scripts/check-client.mjs",
     "test:exit": "node --test scripts/exit-mode.test.mjs scripts/native-exit.test.mjs",
     "test": "node --test scripts/*.test.mjs",
+    "test:acceptance": "node scripts/acceptance.mjs",
     "check:package": "node scripts/check-package.mjs",
     "check:pack": "node scripts/check-pack.mjs",
     "prepack": "node scripts/build-registry.mjs && node scripts/build-coverage.mjs && node scripts/check-package.mjs && node scripts/check-assets.mjs && node scripts/check-links.mjs"

@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+/** Real DSH Web + browser journey. No provider credentials, inference, or user profile writes. */
+import assert from 'node:assert/strict'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, mkdir, readFile, writeFile, symlink, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const run = promisify(execFile), root = fileURLToPath(new URL('../', import.meta.url))
+const cdpUrl = process.env.PSTACK_BROWSER_CDP
+if (!cdpUrl) throw new Error('Set PSTACK_BROWSER_CDP to a local CDP browser endpoint; see docs/ACCEPTANCE.md')
+const endpoint = new URL(cdpUrl)
+if (!['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname)) throw new Error('Acceptance CDP must be local')
+const hostRoot = process.env.DSH_HOST_MODULE_ROOT ?? '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai'
+const executable = process.env.DSH_TEST_EXECUTABLE ?? (hostRoot.includes('app.asar') ? '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness' : process.execPath)
+const cli = join(hostRoot, 'dsh/lib/bin.js')
+const home = await mkdtemp(join(tmpdir(), 'pstack-acceptance-'))
+const output = resolve(process.env.PSTACK_ACCEPTANCE_OUTPUT ?? join(root, 'artifacts/acceptance', new Date().toISOString().replaceAll(':', '-')))
+await mkdir(output, { recursive: true })
+const env = { ...process.env, DSH_HOME: home, PSTACK_ACCEPTANCE_HOME: home, DSH_HOST_MODULE_ROOT: hostRoot,
+  ...(hostRoot.includes('app.asar') ? { ELECTRON_RUN_AS_NODE: '1' } : {}) }
+const report = { date: new Date().toISOString(), plugin: JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version,
+  scope: 'Real DSH Web, real plugin Client/HTTP/ConfigEditor and sandbox; deterministic child backend in native pipeline tests. No live LLM quality/cost test.', cases: [] }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(fn, timeout = 25000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) { const value = await fn(); if (value) return value; await pause(150) }
+  throw new Error('Acceptance wait timed out')
+}
+async function connect(url) {
+  const ws = new WebSocket(url), pending = new Map(); let id = 0
+  const listeners = new Map()
+  ws.addEventListener('message', event => {
+    const message = JSON.parse(event.data)
+    if (message.id) {
+      const waiter = pending.get(message.id)
+      if (!waiter) return
+      pending.delete(message.id); clearTimeout(waiter.timeout)
+      message.error ? waiter.reject(new Error(JSON.stringify(message.error))) : waiter.resolve(message.result)
+    } else listeners.get(message.method)?.(message.params)
+  })
+  await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }) })
+  return { on: (name, fn) => listeners.set(name, fn), close: () => ws.close(),
+    call(method, params = {}) { return new Promise((resolve, reject) => {
+      const key = ++id, timeout = setTimeout(() => { pending.delete(key); reject(new Error(`CDP timeout: ${method}`)) }, 30000)
+      pending.set(key, { resolve, reject, timeout }); ws.send(JSON.stringify({ id: key, method, params }))
+    }) } }
+}
+let host, browser, page, contextId, hostLog = '', acceptDialog = true
+const record = name => { report.cases.push({ name, status: 'PASS' }); console.log(`PASS ${name}`) }
+try {
+  await run(executable, [cli, 'web', '--help'], { env, timeout: 30000 })
+  const profile = join(home, 'profiles/web'), pkg = JSON.parse(await readFile(join(profile, 'package.json'), 'utf8'))
+  const packageName = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).name
+  pkg.dependencies[packageName] = `file:${root}`; pkg.dsh.profile.bundles.push(packageName)
+  await writeFile(join(profile, 'package.json'), JSON.stringify(pkg, null, 2))
+  const link = join(profile, 'node_modules', packageName)
+  await mkdir(resolve(link, '..'), { recursive: true }); await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const overlay = join(home, 'acceptance.patch.yml')
+  await writeFile(overlay, JSON.stringify([{ insert: [{ id: 'pstack-acceptance-probe', name: join(root, 'scripts/acceptance-probe.mjs') }] }]))
+  host = spawn(executable, [cli, 'web', '--patch', overlay, '--host', '127.0.0.1', '--port', '0', '--no-open'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  for (const stream of [host.stdout, host.stderr]) stream.on('data', chunk => { hostLog += String(chunk) })
+  const url = await until(() => {
+    if (host.exitCode !== null) throw new Error('Isolated DSH exited; inspect host.log')
+    return hostLog.match(/http:\/\/127\.0\.0\.1:\d+\/\?token=\S+/)?.[0]
+  })
+  const version = await fetch(new URL('/json/version', cdpUrl)).then(r => r.json())
+  browser = await connect(version.webSocketDebuggerUrl)
+  contextId = (await browser.call('Target.createBrowserContext')).browserContextId
+  const targetId = (await browser.call('Target.createTarget', { url: 'about:blank', browserContextId: contextId })).targetId
+  const target = await until(async () => (await fetch(new URL('/json/list', cdpUrl)).then(r => r.json())).find(target => target.id === targetId))
+  page = await connect(target.webSocketDebuggerUrl)
+  page.on('Page.javascriptDialogOpening', () => { void page.call('Page.handleJavaScriptDialog', { accept: acceptDialog }) })
+  await page.call('Page.enable')
+  await page.call('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1050, deviceScaleFactor: 1, mobile: false })
+  const evaluate = async expression => {
+    const value = await page.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (value.exceptionDetails) throw new Error(value.exceptionDetails.exception?.description ?? value.exceptionDetails.text)
+    return value.result.value
+  }
+  const click = text => evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===${JSON.stringify(text)});if(!b)throw new Error('Button missing');b.click();return true})()`)
+  const field = 'document.querySelector("select[aria-label=每阶段人数上限]")'
+  const setCount = value => evaluate(`(()=>{const s=${field};s.value=${JSON.stringify(String(value))};s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
+  await page.call('Page.navigate', { url })
+  await until(() => evaluate(`!!document.querySelector('button[aria-label="插件"]')`))
+  await until(async () => {
+    await evaluate(`(()=>{const next=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='继续');if(next)next.click();else if(document.body.innerText.includes('开始使用'))document.querySelector('button[aria-label="关闭"]')?.click();return true})()`)
+    return evaluate(`![...document.querySelectorAll('[role="dialog"]')].some(e=>e.textContent.includes('预览版说明')||e.textContent.includes('开始使用'))`)
+  })
+  await evaluate(`document.querySelector('button[aria-label="插件"]').click()`)
+  await until(() => evaluate(`!!document.querySelector('button[aria-label="查看 DSH pstack"]')`))
+  await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
+  await until(() => evaluate(`!!${field}`))
+  record('Installed plugin detail exposes the real settings page')
+  await setCount(2)
+  await until(() => evaluate(`!!localStorage.getItem('dsh-pstack:settings-draft:v1')`))
+  await click('保存设置')
+  await until(() => evaluate(`document.body.innerText.includes('已保存')`))
+  assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.discussionAgents)()`), 2)
+  record('Dirty settings save through the real ConfigEditor')
+  await setCount(3)
+  const other = await evaluate(`(async()=>{const current=await fetch('/api/dsh-pstack/config').then(r=>r.json());return (await fetch('/api/dsh-pstack/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:current.revision,discussionAgents:4})})).status})()`)
+  assert.equal(other, 200)
+  await click('保存设置')
+  await until(() => evaluate(`!!document.querySelector('[role="alert"]')?.textContent.includes('草稿已保留')`))
+  assert.equal(await evaluate(`${field}.value`), '3')
+  assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.discussionAgents)()`), 4)
+  record('Concurrent writer produces a conflict without overwriting server or draft')
+  await evaluate('window.__pstackAcceptanceReload = true')
+  await page.call('Page.reload')
+  await until(() => evaluate(`window.__pstackAcceptanceReload !== true && document.readyState === 'complete' && !!document.querySelector('button[aria-label="插件"]')`))
+  await evaluate(`(()=>{if(document.body.innerText.includes('开始使用'))document.querySelector('button[aria-label="关闭"]')?.click();if(!document.querySelector('select[aria-label="每阶段人数上限"]'))document.querySelector('button[aria-label="插件"]').click();return true})()`)
+  await until(() => evaluate(`!!document.querySelector('button[aria-label="查看 DSH pstack"]') || !!${field}`))
+  if (!await evaluate(`!!${field}`)) await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
+  await until(() => evaluate(`!!${field} && document.body.innerText.includes('已恢复草稿')`))
+  assert.equal(await evaluate(`${field}.value`), '3')
+  record('Reload restores the unsaved draft and warns about server changes')
+  acceptDialog = false; await click('重新读取'); assert.equal(await evaluate(`${field}.value`), '3')
+  acceptDialog = true; await click('重新读取')
+  await until(() => evaluate(`!!${field} && ${field}.value==='4'`))
+  record('Discard requires confirmation and reloads the latest server version')
+  const isolation = await evaluate(`(async()=>{const r=await fetch('/api/pstack-acceptance/research',{method:'POST'});const x=await r.json();if(!r.ok)throw new Error(x.error);return x})()`)
+  for (const key of ['fsDenied', 'readSucceeded', 'shellDenied', 'escalationDenied', 'delegationDenied']) assert.equal(isolation[key], true, key)
+  assert.equal(isolation.fsWriteExists, false); assert.equal(isolation.shellWriteExists, false)
+  report.isolation = isolation
+  record('Real research preset permits reads and denies fs/shell writes, escalation and delegation')
+  await evaluate(`document.querySelector('.pstack-settings').scrollIntoView()`)
+  const clip = await evaluate(`(()=>{const r=document.querySelector('.pstack-settings').getBoundingClientRect();return {x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height,scale:1}})()`)
+  const shot = await page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip })
+  await writeFile(join(output, 'settings.png'), Buffer.from(shot.data, 'base64'))
+  const native = await run(executable, ['--test', 'scripts/delegation.test.mjs', 'scripts/task-scope.test.mjs'], { cwd: root, env, timeout: 30000 })
+  await writeFile(join(output, 'native-pipeline.log'), native.stdout + native.stderr)
+  record('Installed native pipeline verifies binding, quota, human confirmation and task exit with deterministic children')
+  report.status = 'PASS'
+} catch (error) { report.status = 'FAIL'; report.error = error.message; process.exitCode = 1; console.error(error.message) }
+finally {
+  if (browser && contextId) await browser.call('Target.disposeBrowserContext', { browserContextId: contextId }).catch(() => {})
+  page?.close(); browser?.close()
+  if (host && host.exitCode === null) { host.kill('SIGTERM'); await Promise.race([new Promise(resolve => host.once('exit', resolve)), pause(5000)]); if (host.exitCode === null) host.kill('SIGKILL') }
+  await writeFile(join(output, 'host.log'), hostLog.replace(/token=[^\s]+/g, 'token=[REDACTED]'))
+  await writeFile(join(output, 'result.json'), JSON.stringify(report, null, 2) + '\n')
+  await rm(home, { recursive: true, force: true })
+  console.log(`Acceptance ${report.status}: ${output}`)
+}

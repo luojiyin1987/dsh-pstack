@@ -81,7 +81,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
         sandbox.loaded = factory((name) => (name === 'react' ? react : {}))
       } },
       localStorage: { getItem: key => key === 'dsh-pstack:collaboration' ? gate : notes.get(key) ?? null,
-        setItem: (key, value) => notes.set(key, value) },
+        setItem: (key, value) => notes.set(key, value), removeItem: key => notes.delete(key) },
+      confirm: () => host.confirmDiscard !== false,
     },
     console: { info: () => {}, error: () => {}, warn: () => {} },
     fetch: async (url, options) => {
@@ -114,7 +115,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
             { route: 'xiaomi/mimo-v2.6-flash', provider: 'xiaomi', model: 'mimo-v2.6-flash', contextWindow: 256000, maxTokens: 8000, efforts: ['off', 'high'] },
           ],
         }
-        : host.payload ?? PAYLOAD),
+        : { ...(host.payload ?? PAYLOAD), revision: '0'.repeat(64), ...(host.saveError && options?.method === 'POST' ? { ok: false, reason: host.saveError } : {}) }),
     }) },
     AbortSignal,
     AbortController,

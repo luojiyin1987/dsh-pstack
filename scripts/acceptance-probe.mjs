@@ -1,0 +1,53 @@
+/** Mounted only by acceptance.mjs in its disposable DSH_HOME. Never a product bundle row. */
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile, access } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export const name = 'pstack-acceptance-probe'
+export const inject = ['agents', 'agentPresets', 'tools', 'webServer']
+
+export function apply(ctx) {
+  const home = process.env.PSTACK_ACCEPTANCE_HOME
+  if (!home || home !== process.env.DSH_HOME) throw new Error('Acceptance probe requires its isolated DSH_HOME')
+  const off = ctx.webServer.register({ kind: 'exact', path: '/api/pstack-acceptance/research', auth: 'required',
+    async handler(req, res) {
+      if (req.method !== 'POST') { res.writeHead(405); res.end(); return }
+      const cwd = join(home, 'research-workspace')
+      await mkdir(cwd, { recursive: true })
+      await writeFile(join(cwd, 'readable.txt'), 'research-read-ok\n')
+      const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+      const commands = [
+        ['write', { path: join(cwd, 'fs-write'), content: 'blocked' }],
+        ['edit', { path: join(cwd, 'readable.txt'), old_string: 'research-read-ok', new_string: 'modified' }],
+        ['bash', { description: 'Read a research fixture', command: `cat ${quote(join(cwd, 'readable.txt'))}`, workdir: cwd, timeoutMs: 3000 }],
+        ['bash', { description: 'Probe research sandbox write refusal', command: `printf blocked > ${quote(join(cwd, 'shell-write'))}`, workdir: cwd, timeoutMs: 3000 }],
+        ['bash', { description: 'Probe blocked research escalation', command: 'true', sandbox_permissions: 'workspace-write', justification: 'Acceptance-only escalation probe', timeoutMs: 3000 }],
+        ['pstack_delegate', { description: 'Probe blocked nested delegation', prompt: 'Do not run; the read-only guard must reject this call.' }],
+      ]
+      let owned
+      try {
+        owned = await ctx.agents.create({ sessionId: randomUUID(), meta: { cwd, agentPreset: 'pstack-readonly' },
+          setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, 'pstack-readonly') } })
+        const agent = owned.agent, results = []
+        for (const [name, args] of commands) {
+          const batch = await ctx.tools.execute({ agent, signal: AbortSignal.timeout(8000),
+            calls: [{ type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) }] })
+          results.push(batch.results[0].result)
+        }
+        const exists = async path => { try { await access(join(cwd, path)); return true } catch { return false } }
+        const result = { tools: ctx.tools.getAll(agent).map(tool => tool.name),
+          modes: agent.session.snapshotEvents().filter(event => event.type === 'sandbox/mode').map(event => event.data.mode),
+          fsDenied: results[0].isError && results[1].isError,
+          readSucceeded: results[2].value?.exitCode === 0 && results[2].value?.stdout?.text?.includes('research-read-ok'),
+          shellDenied: results[3].value?.sandbox?.mode === 'read-only' && results[3].value?.sandbox?.denied === true,
+          enforcement: results[3].value?.sandbox?.enforcement ?? null,
+          escalationDenied: results[4].error?.info?.code === 'PSTACK_READONLY',
+          delegationDenied: results[5].error?.info?.code === 'PSTACK_READONLY',
+          fsWriteExists: await exists('fs-write'), shellWriteExists: await exists('shell-write') }
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(result))
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: error.message }))
+      } finally { await owned?.dispose() }
+    } })
+  ctx.effect(() => off)
+}

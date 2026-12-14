@@ -7,6 +7,7 @@ DSH pstack is a task workflow and multi-model collaboration plugin for DeepSeek 
 - Five task roles and strong, medium and weak model pools, with reasoning-effort and local CLI configuration.
 - 1–5 agents per discussion, public progress and conclusions, and optional user selection before continuing.
 - Session route preflight and independent Codex CLI review; missing or stale evidence is marked `NOT_VERIFIED`.
+- One-call native delegation, sandbox-enforced read-only research, and settings conflict/draft protection.
 
 ## Install
 
@@ -28,13 +29,14 @@ See [installation](docs/GUIDE.md#install) for CLI, local installation and update
 
 Configure roles and pools as needed; `inherit` follows the session model. Role settings guide delegation and do not automatically launch workers.
 
-When you commit `/pstack`, the plugin authorizes configured, catalogue-verified native child routes if the top-level session has no policy. Existing policies are not expanded. Enter `/pstack-off` to exit and continue in the same conversation.
+Current DSH hosts own child-model authorization; pstack reads and respects it. Legacy hosts retain the first-policy entry-consent protocol. Enter `/pstack-off` to exit and continue in the same conversation.
 
 ## Documentation and development
 
 - [User guide](docs/GUIDE.md): settings, authorization, discussion and verification.
-- [Compatibility](docs/COMPATIBILITY.md): existing native integration verification uses DSH 0.2.2-rc.5; see the document for its scope.
-- [Development](docs/DEVELOPMENT.md): `npm run check` runs checks; `npm run check:pack` creates and validates an archive in `artifacts/`. CI checks and uploads artifacts without publishing to npm.
+- [Compatibility](docs/COMPATIBILITY.md): current DSH 0.3 evidence and historical 0.2 contracts.
+- [Acceptance](docs/ACCEPTANCE.md): repeatable real-host/browser paths and published scope of verification.
+- [Development](docs/DEVELOPMENT.md): `npm run check` runs checks; `npm run check:pack` validates an archive in `artifacts/`. CI checks and tag publishing use separate workflows.
 
 ## License
 
