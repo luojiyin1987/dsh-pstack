@@ -1,0 +1,93 @@
+name: Publish
+
+# Tag-driven release. A tag is the only thing that can publish, so a push to main
+# runs CI and stops there.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Pack and verify without uploading'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify before publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      # Generated resources must already be committed, or the tarball carries stale ones.
+      - name: Generated resources are committed
+        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md
+      - run: npm run check
+      - run: npm run test:decisions
+      # The tag must name the version being published, or npm rejects the upload.
+      - name: Tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "tag v$tag does not match package.json $version" >&2
+            exit 1
+          fi
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry-run != true && inputs.dry-run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Trusted Publishing: the token for this upload is minted from this workflow's
+    # OIDC identity, so no long-lived npm credential exists anywhere.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # npm must be new enough to exchange the OIDC token; Node 24 ships npm 11.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: Require npm with trusted publishing support
+        run: |
+          npm_version="$(npm --version)"
+          node -e "
+            const [major, minor] = process.argv[1].split('.').map(Number)
+            if (major < 11 || (major === 11 && minor < 5)) {
+              console.error('npm ' + process.argv[1] + ' is too old for trusted publishing; need >=11.5.1')
+              process.exit(1)
+            }
+          " "$npm_version"
+          echo "npm $npm_version"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # Authentication comes from the OIDC exchange, so no static credential is stored here.
+      - name: Publish with provenance
+        run: npm publish --provenance --access public
+      - name: Confirm the registry serves this version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          npm view "@zzalancelot/dsh-pstack@$version" version
