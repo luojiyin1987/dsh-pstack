@@ -1,6 +1,6 @@
 # 用户路径验收
 
-[文档目录](README.md) · [浏览器与沙箱实测](acceptance/2026-12-14.md) · [GUARD-2-SLOTS-V2 回归](acceptance/2026-12-14-guard2.md) · [同会话重名恢复与空阶段取消](acceptance/2026-12-14-name-retry.md) · [CLI 添加与评审联动](acceptance/2026-12-14-cli-settings.md)
+[文档目录](README.md) · [浏览器与沙箱实测](acceptance/2026-12-14.md) · [GUARD-2-SLOTS-V2 回归](acceptance/2026-12-14-guard2.md) · [同会话重名恢复与空阶段取消](acceptance/2026-12-14-name-retry.md) · [CLI 添加与评审联动](acceptance/2026-12-14-cli-settings.md) · [评审 CLI 保存校验](acceptance/2026-12-14-reviewer-save.md)
 
 自动验收使用临时 `DSH_HOME`、独立浏览器上下文和本地插件安装，不修改日常 profile，不请求真实模型。真实 DSH 负责设置页面、HTTP、ConfigEditor、预设和沙箱；委派授权、人数、人工选择与退出另外经过安装宿主的原生工具管线，子代理后端使用确定性数据。
 

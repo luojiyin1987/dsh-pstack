@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { configRevision, readConfiguration, saveConfiguration } from '../lib/settings-persistence.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
+import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { verifyProject } from '../lib/verification.mjs'
 
 test('a stale window cannot overwrite settings saved by another writer', async () => {
   let current = { discussionAgents: 3, models: { custom: 'keep/me', 'bug-fix': 'inherit' }, futureOption: { enabled: true } }
@@ -64,4 +68,39 @@ test('HTTP settings require a version and reject stale saves while preserving un
   assert.equal(entry.options.config.futureOption, 'keep')
   assert.equal(saves, 1)
   assert.equal(latest.revision, configRevision(entry.options.config))
+})
+
+test('reviewer saving uses the live entry and submitted CLI configuration instead of the startup snapshot', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'pstack-reviewer-save-')), path = join(cwd, 'reviewer')
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await writeFile(path, '#!/bin/sh\nexit 0\n'); await chmod(path, 0o755)
+  const id = 'live-reviewer-fixture'
+  const entry = { options: { config: { extraClis: `${id}=${path}`, verificationCli: '', futureOption: 'keep' } } }
+  let handler
+  const editor = { edit: async (_entry, change) => { entry.options.config = change(entry.options.config) } }
+  registerConfigRoute({ fiber: { entry }, effect() {}, get: name => name === 'webServer'
+    ? { register: spec => { handler = spec.handler } } : name === 'configEditor' ? editor : undefined }, normalizeConfig({}))
+  const request = async body => {
+    let status, data
+    await handler({ method: 'POST', url: '/api/dsh-pstack/config', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ revision: configRevision(entry.options.config), ...body })) } },
+      { writeHead: code => { status = code }, end: bytes => { data = JSON.parse(bytes) } })
+    return { status, data }
+  }
+  assert.equal((await request({ verificationCli: id })).status, 200)
+  assert.equal(entry.options.config.verificationCli, id)
+  assert.equal(entry.options.config.extraClis, `${id}=${path}`)
+  // A configured executable becoming unavailable does not erase its registration
+  // or prevent saving the rest of the profile. Execution still checks health.
+  await rm(path)
+  assert.equal((await request({ verificationCli: id, discussionAgents: 2 })).status, 200)
+  const unavailableReview = await verifyProject(normalizeConfig({ verificationCli: 'codex', cliPaths: { codex: path } }), cwd, 'Do not invoke a model', new AbortController().signal)
+  assert.equal(unavailableReview.verdict, 'BLOCKED')
+  assert.match(unavailableReview.summary, /不可执行/)
+  assert.equal(entry.options.config.futureOption, 'keep')
+  const unknown = await request({ verificationCli: 'never-configured-reviewer-fixture' })
+  assert.equal(unknown.status, 400)
+  assert.equal(entry.options.config.verificationCli, id)
+  assert.equal((await request({ extraClis: '', verificationCli: id })).status, 400, 'removing its only registration must not retain a selectable reviewer')
+  assert.equal((await request({ extraClis: '', cliPaths: { [id]: path }, verificationCli: id })).status, 200, 'the submitted explicit path configures the reviewer even if temporarily unavailable')
+  assert.equal((await request({ cliPaths: { [id]: path }, models: { 'bug-fix': `cli:${id}` }, pools: { weak: `cli:${id}` } })).status, 200, 'CLI bindings use the same submitted registration as reviewer validation')
 })
