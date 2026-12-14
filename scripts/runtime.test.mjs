@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, chmod, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, execFileSync } from 'node:child_process'
 import { normalizeConfig, renderSettings } from '../lib/settings.mjs'
 import { routeHealth, sessionAuthorization } from '../lib/model-catalog.mjs'
 import { preflightSession, registerSessionRuntime } from '../lib/session-runtime.mjs'
@@ -24,7 +24,9 @@ const mode=await readFile(join(process.cwd(),'review-mode'),'utf8').catch(()=> '
 if(mode==='wait') await new Promise(resolve=>setTimeout(resolve,60000));
 if(mode==='exit') process.exit(7);
 if(mode==='change') await writeFile(join(process.cwd(),'source.js'),'changed during review');
-const dest=process.argv[process.argv.indexOf('--output-last-message')+1];
+if(process.argv.includes('--version')){console.log('fixture-reviewer 1.0.0');process.exit(0)}
+const flagAt=process.argv.indexOf('--output-last-message');if(flagAt<0)process.exit(0);
+const dest=process.argv[flagAt+1];
 if(mode!=='empty') await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'Fixture review only',findings:mode==='issues'?[{title:'Proven defect',evidence:'fixture command shows mismatch'}]:[]}));`)
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`
   await writeFile(binary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(worker)} "$@"\n`)
@@ -458,6 +460,20 @@ test('synchronous lifecycle fingerprints match asynchronous source fingerprints'
   assert.equal(projectFingerprintSync(f.cwd, f.settings.decisionLog), await projectFingerprint(f.cwd, f.settings.decisionLog))
 })
 
+test('a staged change with identical worktree bytes moves the fingerprint', async t => {
+  const f = await fixture(t)
+  const git = args => execFileSync('git', args, { cwd: f.cwd, encoding: 'utf8' })
+  git(['init', '-q'])
+  await writeFile(join(f.cwd, 'source.js'), 'worktree bytes\n')
+  git(['add', 'source.js'])
+  git(['-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'fixture'])
+  // Same worktree bytes, different staged blob: HEAD..worktree evidence looks unchanged.
+  await writeFile(join(f.cwd, 'source.js'), 'modified in worktree\n')
+  const unstaged = await projectFingerprint(f.cwd, f.settings.decisionLog)
+  git(['add', 'source.js'])
+  assert.notEqual(await projectFingerprint(f.cwd, f.settings.decisionLog), unstaged)
+})
+
 test('child cwd outside the owner project cannot supply tool or lifecycle participation', async t => {
   const f = await fixture(t)
   await f.call('pstack_preflight')
@@ -770,4 +786,70 @@ test('native host policy and runtime tools reproduce the missing-policy rejectio
   })
   assert.equal(wrote.isError, false)
   assert.equal(runtime.query(session.id).writingRoutes['deepseek/flash'], 1)
+})
+
+test('preflight memoizes per task and invalidates settings, fallback and new tasks', async t => {
+  const f = await fixture(t)
+  let calls = 0
+  const originalGet = f.ctx.get
+  const llm = originalGet('llm')
+  f.ctx.get = name => name === 'llm' ? { ...llm, resolveModelInfo: async (...args) => { calls++; return llm.resolveModelInfo(...args) } } : originalGet(name)
+  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  const first = calls
+  assert.ok(first > 0)
+  await f.call('pstack_preflight', { binding: 'judgment-and-prose' })
+  assert.equal(calls, first)
+  f.settings.verificationMaxCommands++
+  await f.call('pstack_preflight')
+  assert.ok(calls > first)
+  const second = calls
+  await f.call('pstack_preflight', { fallbackReason: 'Explicit fallback invalidates preflight' })
+  assert.ok(calls > second)
+  const third = calls
+  const messages = [{ source: { kind: 'user' } }]
+  await f.hooks.get('agent/pre-step')[0]({ agent: f.agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
+  await f.call('pstack_preflight')
+  assert.ok(calls > third)
+})
+
+test('reused accepted review degrades closeout and exposes its origin and cache key', async t => {
+  const f = await fixture(t)
+  f.settings.models['feature-refactoring'] = 'inherit'
+  const fresh = await f.call('pstack_verify', { scope: 'Review current files' })
+  assert.equal((await f.call('pstack_closeout')).verdict, 'VERIFIED')
+  const reused = await f.call('pstack_verify', { scope: 'Review current files' })
+  assert.equal(reused.reused, true)
+  const closeout = await f.call('pstack_closeout')
+  assert.equal(closeout.verdict, 'VERIFIED_WITH_DEGRADATION')
+  assert.ok(closeout.message.includes(fresh.evidence))
+  assert.ok(closeout.message.includes(reused.cacheKey))
+})
+
+test('route health probes run concurrently and preserve ordered route errors', async () => {
+  let active = 0, maximum = 0
+  const releases = []
+  const ctx = { get: () => ({ resolveModelInfo: async (provider) => {
+    active++; maximum = Math.max(maximum, active)
+    await new Promise(resolve => { releases.push(resolve); if (releases.length === 2) releases.forEach(done => done()) })
+    active--
+    if (provider === 'broken') throw new Error('fixture route failure')
+    return { reasoning: { efforts: [{ id: 'high' }] } }
+  } }) }
+  const settings = normalizeConfig({ models: { 'feature-refactoring': 'working/code', 'bug-fix': 'broken/code' } })
+  const rows = await routeHealth(ctx, settings)
+  assert.equal(maximum, 2)
+  assert.deepEqual(rows.map(row => row.route), ['working/code', 'broken/code'])
+  assert.equal(rows[0].served, true)
+  assert.equal(rows[1].served, false)
+  assert.match(rows[1].error, /fixture route failure/)
+})
+
+test('a repeated preflight reports that it answered from the shared memo', async t => {
+  const f = await fixture(t)
+  const first = await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal(first.memoized, undefined, 'a fresh probe is not marked as memoized')
+  const second = await f.call('pstack_preflight', { binding: 'pool:weak' })
+  assert.equal(second.memoized, true)
+  const { memoized, ...rest } = second
+  assert.deepEqual(rest, first, 'memoization must not change the resolved route evidence')
 })

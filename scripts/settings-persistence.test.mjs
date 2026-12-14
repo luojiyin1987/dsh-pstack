@@ -107,3 +107,27 @@ test('reviewer saving uses the live entry and submitted CLI configuration instea
   assert.equal(entry.options.config.verificationTimeoutSeconds, 75)
   for (const invalid of [0, 1801, 30.5, '90']) assert.equal((await request({ verificationTimeoutSeconds: invalid })).status, 400)
 })
+
+test('a zero command budget is refused by the route instead of silently running the default', async () => {
+  const entry = { options: { config: { verificationMaxCommands: 4 } } }
+  let handler
+  const editor = { edit: async (_entry, change) => { entry.options.config = change(entry.options.config) } }
+  registerConfigRoute({ fiber: { entry }, effect() {}, get: name => name === 'webServer'
+    ? { register: spec => { handler = spec.handler } } : name === 'configEditor' ? editor : undefined }, normalizeConfig(entry.options.config))
+  const request = async body => {
+    let status, data
+    await handler({ method: 'POST', url: '/api/dsh-pstack/config', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ revision: configRevision(entry.options.config), ...body })) } },
+      { writeHead: code => { status = code }, end: bytes => { data = JSON.parse(bytes) } })
+    return { status, data }
+  }
+  // Saving 0 used to succeed while execution silently ran 4 commands: the route must
+  // agree with the schema minimum and with normalizeConfig's fallback.
+  const rejected = await request({ verificationMaxCommands: 0 })
+  assert.equal(rejected.status, 400)
+  assert.match(rejected.data.reason, /verificationMaxCommands must be an integer from 1 to 100/)
+  assert.equal(entry.options.config.verificationMaxCommands, 4)
+  assert.equal((await request({ verificationMaxCommands: 1 })).status, 200)
+  assert.equal(entry.options.config.verificationMaxCommands, 1)
+  assert.equal((await request({ verificationMaxCommands: 100 })).status, 200)
+  assert.equal((await request({ verificationMaxCommands: 101 })).status, 400)
+})

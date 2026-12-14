@@ -39,7 +39,7 @@ test('verification passes dedicated scratch permissions, uses the configured tim
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const script = join(cwd, 'fake-codex.mjs'), binary = join(cwd, 'codex')
   await writeFile(script, `import assert from 'node:assert/strict';import {writeFile,mkdtemp} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
-const args=process.argv;const scratch=args[args.indexOf('-C')+1];assert.notEqual(scratch,process.cwd());assert.equal(tmpdir(),scratch);assert.equal(args[args.indexOf('--sandbox')+1],'workspace-write');assert.ok(args.includes('sandbox_workspace_write.writable_roots=[]'));assert.ok(args.includes('sandbox_workspace_write.exclude_slash_tmp=true'));const dir=await mkdtemp(join(tmpdir(),'fixture-'));await writeFile(join(dir,'tasks.json'),'[]');console.log(JSON.stringify({type:'turn.completed',private:'sk-secret-output'}));const dest=args[args.indexOf('--output-last-message')+1];await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'Scratch fixture executed',findings:[]}));`)
+const args=process.argv;const flagAt=args.indexOf('--output-last-message');if(flagAt<0)process.exit(0);const scratch=args[args.indexOf('-C')+1];assert.notEqual(scratch,process.cwd());assert.equal(tmpdir(),scratch);assert.equal(args[args.indexOf('--sandbox')+1],'workspace-write');assert.ok(args.includes('sandbox_workspace_write.writable_roots=[]'));assert.ok(args.includes('sandbox_workspace_write.exclude_slash_tmp=true'));const dir=await mkdtemp(join(tmpdir(),'fixture-'));await writeFile(join(dir,'tasks.json'),'[]');console.log(JSON.stringify({type:'turn.completed',private:'sk-secret-output'}));const dest=args[flagAt+1];await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'Scratch fixture executed',findings:[]}));`)
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`
   await writeFile(binary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`); await chmod(binary, 0o755)
   const settings = normalizeConfig({ verificationCli: 'codex', cliPaths: { codex: binary }, verificationTimeoutSeconds: 75 })
@@ -53,4 +53,30 @@ const args=process.argv;const scratch=args[args.indexOf('-C')+1];assert.notEqual
   assert.ok(JSON.parse(stored).diagnostics.eventCounts['turn.completed'])
   const { evidence, ...returned } = result
   assert.deepEqual(JSON.parse(stored), returned, 'disk evidence and returned review fields must agree')
+})
+
+test('diagnostics retain a bounded full timeline with explicit plugin phases', async () => {
+  const { createReviewDiagnostics } = await import('../lib/review-diagnostics.mjs')
+  const diagnostic = createReviewDiagnostics(1000)
+  diagnostic.phase('spawnedAt', 0)
+  for (let i = 0; i < 5100; i++) diagnostic.output('stdout', JSON.stringify({ type: 'item.started', item: { type: i % 2 ? 'reasoning' : 'command_execution', text: 'sk-secret-output' } }) + '\n')
+  const result = diagnostic.finish()
+  assert.equal(result.recentEvents.length, 5000)
+  assert.equal(result.dropped, 100)
+  assert.equal(result.timings.eventCount, 5100)
+  assert.equal(result.timings.droppedEvents, 100)
+  assert.equal(result.timings.commandCount, 2550)
+  assert.equal(result.timings.reasoningCount, 2550)
+  for (const name of ['spawnedAt', 'firstStdoutLineAt', 'firstEventAt', 'firstCommandAt', 'lastEventAt', 'exitAt', 'durationMs']) assert.equal(typeof result.timings[name], 'number')
+  assert.equal(JSON.stringify(result).includes('sk-secret-output'), false)
+})
+
+test('diagnostic item counts deduplicate command lifecycle and include completed-only reasoning', async () => {
+  const { createReviewDiagnostics } = await import('../lib/review-diagnostics.mjs')
+  const diagnostic = createReviewDiagnostics(1000)
+  for (const type of ['item.started', 'item.completed']) diagnostic.output('stdout', JSON.stringify({ type, item: { type: 'command_execution', id: 'one' } }) + '\n')
+  diagnostic.output('stdout', JSON.stringify({ type: 'item.completed', item: { type: 'reasoning', id: 'two' } }) + '\n')
+  const { timings } = diagnostic.finish()
+  assert.equal(timings.commandCount, 1)
+  assert.equal(timings.reasoningCount, 1)
 })

@@ -19,7 +19,7 @@ test('preflight, PASS/BLOCKED verification and root-write closeout cross the ins
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const script = join(cwd, 'reviewer.mjs'), binary = join(cwd, 'codex')
   await writeFile(script, `import {readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';
-const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')process.exit(7);console.log(JSON.stringify({type:'turn.completed'}));const dest=process.argv[process.argv.indexOf('--output-last-message')+1];await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'Deterministic native output check',findings:[]}));`)
+const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')process.exit(7);console.log(JSON.stringify({type:'turn.completed'}));const flagAt=process.argv.indexOf('--output-last-message');if(flagAt<0)process.exit(0);const dest=process.argv[flagAt+1];await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'Deterministic native output check',findings:[]}));`)
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`
   await writeFile(binary, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`); await chmod(binary, 0o755)
   const ctx = new Context(), data = new SessionDataService(ctx), sessions = new SessionStore(ctx)

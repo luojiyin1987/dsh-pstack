@@ -3,3 +3,6 @@ node_modules/
 .audit/
 artifacts/
 *.tgz
+.pstack/
+pstack-acceptance-*/
+pstack-probe-*/

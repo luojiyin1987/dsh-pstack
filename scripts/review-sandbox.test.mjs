@@ -2,9 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { reviewSandboxArguments, reviewEnvironment } from '../lib/review-sandbox.mjs'
+
+test('the reviewer inherits the host runtime on PATH so it can execute the repository tests', () => {
+  const environment = reviewEnvironment('/tmp/scratch')
+  const key = Object.keys(environment).find(name => name.toUpperCase() === 'PATH')
+  const entries = environment[key].split(process.platform === 'win32' ? ';' : ':')
+  assert.ok(entries.includes(dirname(process.execPath)), `${process.execPath} must be reachable for the reviewer`)
+  assert.equal(environment.TMPDIR, '/tmp/scratch')
+  // Prepending must not duplicate the entry when the host PATH already contains it.
+  const again = reviewEnvironment('/tmp/scratch')
+  assert.equal(again[key], environment[key])
+})
 
 test('installed Codex sandbox allows scratch fixtures and refuses source writes including a symlink escape', {
   skip: !process.env.PSTACK_CODEX_SANDBOX_TEST,
