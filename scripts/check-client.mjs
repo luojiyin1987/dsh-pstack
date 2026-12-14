@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path'
 import vm from 'node:vm'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name
 
 /** A payload shaped like the host's GET /config response. */
 const PAYLOAD = {
@@ -75,7 +76,10 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
   }
   const sandbox = {
     window: {
-      __ModuleLoader__: { load: ({ factory }) => { sandbox.loaded = factory((name) => (name === 'react' ? react : {})) } },
+      __ModuleLoader__: { load: ({ id, factory }) => {
+        if (id !== PACKAGE_NAME) throw new Error(`Client module ${id} does not match installed package ${PACKAGE_NAME}`)
+        sandbox.loaded = factory((name) => (name === 'react' ? react : {}))
+      } },
       localStorage: { getItem: key => key === 'dsh-pstack:collaboration' ? gate : notes.get(key) ?? null,
         setItem: (key, value) => notes.set(key, value) },
     },
@@ -159,12 +163,12 @@ const failures = []
 const { seats, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
-const expected = ['dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
+const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
 for (const key of expected) {
   if (typeof seats[key] !== 'function') failures.push(`no component registered for ${key}`)
 }
 
-for (const key of ['dsh-pstack#skill-pstack', 'dsh-pstack']) {
+for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
   const component = seats[key]
   if (component === undefined) continue
   for (const view of ['summary', 'page']) {
@@ -179,7 +183,7 @@ for (const key of ['dsh-pstack#skill-pstack', 'dsh-pstack']) {
 }
 
 const mark = seats['dsh-pstack-mode-mark']
-const card = seats['dsh-pstack#skill-pstack']
+const card = seats[`${PACKAGE_NAME}#skill-pstack`]
 if (mark !== undefined) {
   // The host's recorded mode decides; the composer and the remembered note are the
   // only other sources. The transcript is not read.

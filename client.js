@@ -18,7 +18,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-pstack',
+  id: '@zzalancelot/dsh-pstack',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1156,12 +1156,16 @@ window.__ModuleLoader__.load({
         }
       }
 
-      seat('plugins.row.config',
-        { name: 'plugins.row.config', key: 'dsh-pstack#skill-pstack', inject: () => ({}) },
-        SettingsCard)
-      seat('plugins.bundle.config',
-        { name: 'plugins.bundle.config', key: 'dsh-pstack', inject: () => ({}) },
-        SettingsCard)
+      // The host addresses configuration by the installed package name.
+      // Keep the prior keys as aliases for existing unscoped profile rows.
+      for (const bundle of ['@zzalancelot/dsh-pstack', 'dsh-pstack']) {
+        seat('plugins.row.config',
+          { name: 'plugins.row.config', key: `${bundle}#skill-pstack`, inject: () => ({}) },
+          SettingsCard)
+        seat('plugins.bundle.config',
+          { name: 'plugins.bundle.config', key: bundle, inject: () => ({}) },
+          SettingsCard)
+      }
       // First cell of the composer tool row: the round mark sits at the very
       // left of the input, where the eye already is while typing.
       seat('conversation.input.left',

@@ -7,6 +7,8 @@ const read = async name => JSON.parse(await readFile(new URL(name, root), 'utf8'
 const pkg = await read('package.json')
 const manifest = await read('dsh-plugin.json')
 const lock = await read('package-lock.json')
+const client = await readFile(new URL('client.js', root), 'utf8')
+assert.equal(client.match(/__ModuleLoader__\.load\(\{\s*id:\s*['"]([^'"]+)['"]/)?.[1], pkg.name, 'browser module id must match the installed package name')
 assert.equal(manifest.name, pkg.name, 'plugin and npm names must match')
 assert.equal(manifest.version, pkg.version, 'plugin and npm versions must match')
 assert.equal(lock.version, pkg.version, 'lockfile version must match')
