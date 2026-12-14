@@ -10,6 +10,7 @@ test('timeout evidence retains progress metadata without retaining tokens, messa
   const secret = 'sk-private-fixture-secret'
   const script = `console.log(JSON.stringify({type:'turn.started',secret:'${secret}'}));console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:'echo ${secret}'}}));console.error('Authorization: Bearer ${secret}; connection reset');setTimeout(()=>{},60000)`
   const run = await runReviewer(process.execPath, ['-e', script], '', tmpdir(), new AbortController().signal, 250)
+  assert.deepEqual(JSON.parse(JSON.stringify(run)), run, 'timeout return must be lossless JSON before the native tool boundary')
   assert.equal(run.timedOut, true)
   assert.equal(run.diagnostics.stage, 'tool-execution')
   assert.equal(run.diagnostics.eventCounts['turn.started'], 1)
@@ -26,6 +27,7 @@ test('spawn failure produces diagnostic evidence and oversized/unrecognized even
   assert.notEqual(failed.code, 0)
   const script = `console.log(JSON.stringify({type:'secret-unknown-event',value:'private-content'}));console.log('x'.repeat(100000));console.log(JSON.stringify({type:'turn.completed',response:'private-content'}))`
   const run = await runReviewer(process.execPath, ['-e', script], '', tmpdir(), new AbortController().signal, 1000)
+  assert.deepEqual(JSON.parse(JSON.stringify(run)), run, 'successful return must be lossless JSON')
   assert.equal(run.code, 0)
   assert.equal(JSON.stringify(run).includes('private-content'), false)
   assert.equal(JSON.stringify(run).includes('secret-unknown-event'), false)
@@ -43,9 +45,12 @@ const args=process.argv;const scratch=args[args.indexOf('-C')+1];assert.notEqual
   const settings = normalizeConfig({ verificationCli: 'codex', cliPaths: { codex: binary }, verificationTimeoutSeconds: 75 })
   const result = await verifyProject(settings, cwd, 'Run tests using only temporary fixtures', new AbortController().signal)
   assert.equal(result.verdict, 'PASS', JSON.stringify(result))
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), result, 'PASS tool value must survive a lossless JSON round trip')
   assert.equal(result.diagnostics.timeoutMs, 75000)
   assert.deepEqual(result.isolation, { source: 'read-only', temporaryFixtures: 'dedicated-scratch' })
   const stored = await readFile(join(cwd, result.evidence), 'utf8')
   assert.equal(stored.includes('sk-secret-output'), false)
   assert.ok(JSON.parse(stored).diagnostics.eventCounts['turn.completed'])
+  const { evidence, ...returned } = result
+  assert.deepEqual(JSON.parse(stored), returned, 'disk evidence and returned review fields must agree')
 })

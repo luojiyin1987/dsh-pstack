@@ -134,6 +134,8 @@ CLI verification timeout is configurable as verificationTimeoutSeconds, integer 
 
 The CLI uses JSON progress events. Evidence diagnostics retain duration/deadline, last activity, exit/signal/spawn code, output byte counts, allowlisted event/item types and coarse error-category hints. Raw model text, commands, tool output, headers and credentials are never retained in diagnostics. Categories are hints, not proof of a network/credential cause. Timeout/cancellation/nonzero exit/malformed report/source change still blocks verification, with no automatic paid retry. The offline native sandbox probe explicitly uses the installed sandbox subcommand's required built-in profile, while exec uses its workspace-write compatibility selector; the tests record that distinction rather than claiming a live model run.
 
+0.63.1 fixes the native tool output boundary: missing diagnostic terminal fields and a root writer's missing child runId are explicit null values. JSON.stringify silently omitted undefined in stored evidence, while the native lossless-JSON validator rejected the original in-memory tool result. Regression checks therefore compare actual values against their JSON round trips and disk diagnostics, and dispatch pstack_preflight, successful/failed pstack_verify and a root-write pstack_closeout through the installed ToolsService validator. The fixture reproduces INVALID_TOOL_OUTPUT before the fix without a paid model request.
+
 
 ## Settings health endpoint
 
