@@ -80,6 +80,10 @@ The mode mark subscribes to session/input Hooks before deciding visibility; busy
 
 ## Entry authorization
 
+Since 0.62.0 `autoAuthorizeModels` defaults to true on current hosts. `lib/host-authorization.mjs` uses the real SettingsForms namespace `subagent-model-selection-settings`, reads its revision, unions catalogue-validated role/pool routes with existing allowedModels, and atomically mutates only allowedModels and enabled. The default child model and unrelated host settings stay intact. The live subagentModelSelection service is checked after the write and before claiming an existing grant. Plugin service readiness, committed root entry and successful settings saves trigger synchronization; previews and history replay do not. Concurrent writers are retained through bounded revision-conflict retries. Unload cancels writes still awaiting metadata. Missing APIs, invalid descriptors, persistence failures and ineffective writes produce explicit issues. All-inherit configuration with an empty list defers until entry can supply the parent route; it never enables an invalid empty list. CLI routes are excluded. This is a persistent host setting for every session. Opting out stops subsequent synchronization and does not revoke previously saved authorization.
+
+The remaining event protocol below is for legacy hosts only. Current hosts never receive the removed policy event.
+
 The live `session/event` observer accepts only `user/message` with `source.kind=skill-invocation`, `form=instructions`, and the primary entry name or a configured alias. Mode restoration observes history but does not authorize; previews, exit and subagent-origin sessions never authorize.
 
 The authorizer collects every configured native route, strips effort suffixes and verifies metadata with `routeEfforts`. Empty results and excluded models produce visible issues. It checks for an existing policy both before and after asynchronous catalogue lookup, then synchronously appends the registered `subagent/model-selection-policy` event with `{ allowedModels: [{ provider, model }] }`. There is no client change or additional command/tool for consent.

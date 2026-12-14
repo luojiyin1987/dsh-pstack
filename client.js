@@ -322,6 +322,7 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
     const settingsDraft = config => ({
+      autoAuthorizeModels: config?.autoAuthorizeModels !== false,
       models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
@@ -540,7 +541,7 @@ window.__ModuleLoader__.load({
         if (!response.ok || data.ok !== true || !data.revision) throw new Error(data.reason ?? '保存未确认；草稿已保留，请核对服务器设置。')
         writeGate(submitted.collaboration)
         setBaseline({ draft: submitted, revision: data.revision })
-        setRecovery('')
+        setRecovery(data.authorization?.issues?.length ? `设置已保存；${data.authorization.issues.join('；')}` : '')
         setSave('saved')
         } catch (error) { setSave(`error:${String(error.message ?? error)}`) }
         finally { pending.saving = false }
@@ -790,12 +791,16 @@ window.__ModuleLoader__.load({
 
         h('div', { style: S.divider }),
         h('div', { style: S.sectionTitle }, '多 Agent 协作'),
+        h('label', { title: '同步到 DSH 宿主设置，对所有会话生效。关闭后停止自动同步，不撤销已保存的授权。', style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8 } },
+          h('input', { type: 'checkbox', 'aria-label': '自动授权子模型', checked: draft.autoAuthorizeModels !== false,
+            onChange: event => setDraft({ ...draft, autoAuthorizeModels: event.target.checked }) }), '自动开启子代理选模并授权配置模型',
+          h('span', { style: S.muted }, '对所有会话生效')),
         h('div', { className: 'pstack-setting-label', style: S.name }, '每阶段人数上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '每阶段人数上限', value: draft.discussionAgents,
           onChange: event => setDraft({ ...draft, discussionAgents: Number(event.target.value) }) },
           ...[1, 2, 3, 4, 5].map(count => h('option', { key: count, value: count }, `${count} 个${count === 3 ? '（默认）' : ''}`))),
         h('label', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8 } },
-          h('input', { type: 'checkbox', checked: draft.humanConfirmation,
+          h('input', { type: 'checkbox', 'aria-label': '选定方案后继续', checked: draft.humanConfirmation,
             onChange: event => setDraft({ ...draft, humanConfirmation: event.target.checked }) }), '选定方案后继续'),
         h('div', { className: 'pstack-setting-label', style: S.name }, h('span', { style: S.muted }, '启用方式')),
         h('select', {

@@ -50,9 +50,9 @@ Type `/pstack <task>` or a configured alias. Entry is confirmed by a committed s
 
 ### Entry authorization
 
-Current hosts use their live child-model selection settings; pstack reads those settings without changing permission. Configure allowed routes in the host. Legacy hosts retain entry consent for the first session policy: committed entry validates configured routes and writes only when no policy exists. New hosts never receive the removed legacy policy event.
+Since 0.62.0 automatic child-model authorization is enabled by default. Plugin activation, settings saves and committed entry use the host's settings API to enable selection and merge catalogue-validated native role/pool routes into its allowlist. Existing routes and the default child model remain intact. This host setting applies to all sessions; CLI routes are excluded. Disable automatic synchronization in pstack settings to stop future writes, without revoking existing grants. API, persistence or metadata failures remain visible rather than claiming authorization. With inherit-only settings and an empty host list, entry supplies the current parent route when available. Legacy hosts retain their first-policy protocol; new hosts never receive the removed legacy event.
 
-The entry reply should state the actual outcome in one line, supplied by `entryAuthorization` in preflight. An existing policy is retained without another write or expansion; changing settings does not broaden an old policy. CLI routes and unavailable models are excluded. Empty results and write failures remain visible while mode entry succeeds. Without a policy, explicit child selection remains limited to the parent route. Child sessions cannot broaden their permissions.
+The entry reply should state the actual outcome in one line, supplied by `entryAuthorization` in preflight. Existing legacy session policies are retained without expansion. CLI routes and unavailable models are excluded. Empty results and write failures remain visible while mode entry succeeds. Without authorization, explicit child selection remains limited to the parent route. Child sessions cannot broaden their permissions.
 
 Authorization does not prove execution or adapter support for explicit model selection. Preflight still checks those capabilities; runtime events identify actual participants.
 

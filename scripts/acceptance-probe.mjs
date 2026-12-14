@@ -2,13 +2,52 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile, access } from 'node:fs/promises'
 import { join } from 'node:path'
+import { syncHostAuthorization } from '../lib/host-authorization.mjs'
+import { normalizeConfig } from '../lib/settings.mjs'
+import { sessionAuthorization } from '../lib/model-catalog.mjs'
 
 export const name = 'pstack-acceptance-probe'
-export const inject = ['agents', 'agentPresets', 'tools', 'webServer']
+export const inject = ['agents', 'agentPresets', 'tools', 'webServer', 'settings', 'subagentModelSelection']
 
 export function apply(ctx) {
   const home = process.env.PSTACK_ACCEPTANCE_HOME
   if (!home || home !== process.env.DSH_HOME) throw new Error('Acceptance probe requires its isolated DSH_HOME')
+  const authOff = ctx.webServer.register({ kind: 'exact', path: '/api/pstack-acceptance/authorization', auth: 'required',
+    async handler(req, res) {
+      if (req.method !== 'POST') { res.writeHead(405); res.end(); return }
+      const ns = 'subagent-model-selection-settings'
+      const read = () => ctx.settings.describe().find(row => row.ns === ns)
+      const original = read()
+      try {
+        await ctx.settings.mutate(ns, [
+          { op: 'set', path: ['enabled'], value: false },
+          { op: 'set', path: ['allowedModels'], value: [{ provider: 'preserved', model: 'existing' }] },
+          { op: 'set', path: ['defaultModel'], value: { provider: 'preserved', model: 'default' } },
+        ], original.revision)
+        const versionBefore = read().revision
+        const scoped = { get: key => key === 'llm' ? { resolveModelInfo: async () => ({}) } : ctx.get(key) }
+        const settings = normalizeConfig({ models: { 'feature-refactoring': 'openai/acceptance-coder' }, pools: { strong: 'vendor/acceptance-review@high,cli:codex' } })
+        const result = await syncHostAuthorization(scoped, settings)
+        const current = read()
+        const effective = sessionAuthorization({ session: {}, options: { provider: 'parent', model: 'base' } }, undefined, scoped)
+        const stable = JSON.stringify(current.value)
+        await syncHostAuthorization(scoped, { ...settings, autoAuthorizeModels: false })
+        const optOutUntouched = JSON.stringify(read().value) === stable
+        await syncHostAuthorization(scoped, settings)
+        const value = { result, enabled: current.value.enabled, allowedModels: current.value.allowedModels,
+          defaultModel: current.value.defaultModel, effective, optOutUntouched,
+          persistedRevisionChanged: current.revision > versionBefore, repeatedWriteSkipped: read().revision === current.revision }
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(value))
+      } catch (error) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: error.message })) }
+      finally {
+        const current = read()
+        await ctx.settings.mutate(ns, [
+          { op: 'set', path: ['enabled'], value: original.value.enabled },
+          { op: 'set', path: ['allowedModels'], value: original.value.allowedModels },
+          original.value.defaultModel ? { op: 'set', path: ['defaultModel'], value: original.value.defaultModel } : { op: 'unset', path: ['defaultModel'] },
+        ], current.revision)
+      }
+    } })
   const off = ctx.webServer.register({ kind: 'exact', path: '/api/pstack-acceptance/research', auth: 'required',
     async handler(req, res) {
       if (req.method !== 'POST') { res.writeHead(405); res.end(); return }
@@ -49,5 +88,5 @@ export function apply(ctx) {
         res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: error.message }))
       } finally { await owned?.dispose() }
     } })
-  ctx.effect(() => off)
+  ctx.effect(() => () => { authOff(); off() })
 }

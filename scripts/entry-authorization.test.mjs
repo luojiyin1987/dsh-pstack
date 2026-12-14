@@ -49,8 +49,8 @@ test('entry authorizes all verified role, extra and pool routes once, excluding 
   assert.equal(f.policies().length, 1)
 })
 
-test('current host settings are authoritative and never receive the removed legacy policy event', async () => {
-  const f = fixture({ models: { 'feature-refactoring': 'vendor/code' } })
+test('opting out retains current host settings and never writes the removed legacy policy event', async () => {
+  const f = fixture({ autoAuthorizeModels: false, models: { 'feature-refactoring': 'vendor/code' } })
   const previousGet = f.ctx.get
   let routes = [{ provider: 'vendor', model: 'code' }]
   f.ctx.get = key => key === 'subagentModelSelection' ? { allowedRoutes: () => routes } : previousGet(key)

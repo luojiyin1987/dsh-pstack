@@ -80,6 +80,8 @@ const schema = await loadSchema()
 export const Config = schema === undefined
   ? undefined
   : schema.object({
+    autoAuthorizeModels: schema.boolean().default(true)
+      .description('自动开启宿主子代理选模，并将本插件配置的原生模型加入宿主授权列表；保留已有模型，影响宿主所有会话。关闭后不再自动同步。'),
     aliases: schema
       .string()
       .default(DEFAULTS.aliases)

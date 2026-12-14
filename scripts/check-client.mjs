@@ -538,12 +538,16 @@ if (card !== undefined) {
   if (!disclosure || disclosure.props?.open) failures.push('CLI paths should remain available in a closed disclosure')
   const count = nodes(renderCard(), node => node.props?.['aria-label'] === '每阶段人数上限')[0]
   count.props.onChange({ target: { value: '5' } })
-  const confirmation = nodes(renderCard(), node => node.type === 'input' && node.props.type === 'checkbox')[0]
+  const automatic = nodes(renderCard(), node => node.props?.['aria-label'] === '自动授权子模型')[0]
+  if (!automatic?.props.checked) failures.push('automatic host model authorization is not on by default')
+  automatic.props.onChange({ target: { checked: false } })
+  const confirmation = nodes(renderCard(), node => node.props?.['aria-label'] === '选定方案后继续')[0]
   confirmation.props.onChange({ target: { checked: true } })
   nodes(renderCard(), node => node.type === 'button' && node.children.includes('保存设置'))[0].props.onClick()
   await instance.settle()
   if (host.savedConfig?.discussionAgents !== 5 || host.savedConfig?.humanConfirmation !== true || host.savedConfig?.verificationCli !== '') failures.push('reorganized settings lost edited values on save')
   if (host.savedConfig?.cliPaths?.codex !== '/fixture/codex') failures.push('closed CLI disclosure lost its path on save')
+  if (host.savedConfig?.autoAuthorizeModels !== false) failures.push('automatic authorization opt-out was not saved')
 
   instance.unmount()
 }

@@ -94,6 +94,17 @@ try {
   await evaluate(`document.querySelector('button[aria-label="查看 DSH pstack"]').click()`)
   await until(() => evaluate(`!!${field}`))
   record('Installed plugin detail exposes the real settings page')
+  const autoAuthorizationField = 'document.querySelector("input[aria-label=自动授权子模型]")'
+  assert.equal(await evaluate(`${autoAuthorizationField}.checked`), true)
+  const auth = await evaluate(`(async()=>{const r=await fetch('/api/pstack-acceptance/authorization',{method:'POST'});const x=await r.json();if(!r.ok)throw new Error(x.error);return x})()`)
+  assert.equal(auth.result.status, 'authorized', JSON.stringify(auth))
+  assert.equal(auth.enabled, true)
+  assert.deepEqual(auth.allowedModels, [{ provider: 'preserved', model: 'existing' }, { provider: 'openai', model: 'acceptance-coder' }, { provider: 'vendor', model: 'acceptance-review' }])
+  assert.deepEqual(auth.defaultModel, { provider: 'preserved', model: 'default' })
+  assert.equal(auth.effective.routes.includes('openai/acceptance-coder'), true)
+  for (const key of ['optOutUntouched', 'persistedRevisionChanged', 'repeatedWriteSkipped']) assert.equal(auth[key], true, JSON.stringify(auth))
+  report.authorization = auth
+  record('Default model authorization writes through real SettingsForms and ConfigEditor, preserves existing routes/default and updates live native permissions')
   await setCount(2)
   await until(() => evaluate(`!!localStorage.getItem('dsh-pstack:settings-draft:v1')`))
   await click('保存设置')
