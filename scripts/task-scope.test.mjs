@@ -178,7 +178,7 @@ test('installed host supports durable task exit and bounded candidate/review sta
   const { agentEvents } = await host('dsh-agent')
   ctx.provide('systemPrompt', { tools: () => () => {} })
   const tools = new ToolsService(ctx)
-  const panel = registerCollaboration(ctx, { discussionAgents: 3, runtime: { isActive: mode.isActive, retain: mode.retain, release: mode.release } })
+  const panel = registerCollaboration(ctx, { discussionAgents: 3, runtime: { isActive: mode.isActive, retain: mode.retain, release: mode.release, query: () => null } })
   const agent = { id: 'native-lead', sessionId: session.id, session, ctx }
   session.append('user/message', { id: 'second-entry', role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
   const call = (args, callId = 'work') => (tools.registered ? tools.registered('pstack_collaboration') : tools.get('pstack_collaboration')).execute(args, { agent, callId, signal: new AbortController().signal })
