@@ -94,6 +94,35 @@ for (const legacyHooks of [false, true]) test(`discussion cap reserves concurren
   assert.equal((await f.dispatch({ name: 'd' }, async () => { f.startChild('d'); return { isError: false } })).isError, false)
 })
 
+test('three proposal seats and one later judge are separate bounded stages, each able to finish', async () => {
+  const f = fixture({ discussionAgents: 3 })
+  await f.call({ action: 'start', phase: 'work', title: 'Candidate proposals' })
+  for (const id of ['a', 'b', 'c']) {
+    assert.equal((await f.dispatch({ name: id }, async () => { f.startChild(id); f.endChild(id); return { isError: false } })).isError, false)
+  }
+  await assert.rejects(f.call({ action: 'start', phase: 'review', title: 'Premature judge' }, 'review'), /current collaboration/)
+  await f.call({ action: 'finish', groupId: 'panel-1', summary: 'Three alternatives, judge next' })
+  await f.call({ action: 'start', phase: 'review', title: 'Independent judge' }, 'review')
+  assert.equal(f.panel.query('parent', 'review').targetCount, 1)
+  assert.equal(f.panel.query('parent', 'review').participantLimit, 3)
+  assert.equal((await f.dispatch({ name: 'judge' }, async () => { f.startChild('judge'); f.endChild('judge'); return { isError: false } })).isError, false)
+  assert.equal((await f.dispatch({ name: 'extra-judge' }, async () => { throw new Error('must not run') })).isError, true)
+  assert.equal((await f.call({ action: 'finish', groupId: 'review', summary: 'Judge compared the alternatives' })).status, 'completed')
+  assert.equal(f.panel.query('parent', 'panel-1').agents.length, 3)
+  assert.equal(f.panel.query('parent', 'review').agents.length, 1)
+  await f.call({ action: 'start', participants: 2, title: 'Final two slices' }, 'tail')
+  f.startChild('slice-1'); f.endChild('slice-1'); f.startChild('slice-2'); f.endChild('slice-2')
+  assert.equal((await f.call({ action: 'finish', groupId: 'tail', summary: 'Final partial stage' })).status, 'completed')
+})
+
+test('stage counts cannot exceed the configured ceiling, even for a review stage', async () => {
+  const f = fixture({ discussionAgents: 3 })
+  for (const participants of [0, 4, 5, 1.5, '1']) {
+    await assert.rejects(f.call({ action: 'start', phase: 'review', participants, title: 'Invalid capacity' }), /integer from 1 to 3/)
+    assert.equal(f.panel.query('parent', 'panel-1'), null)
+  }
+})
+
 test('published participants replace their reserved seats without double counting and descendant delegation shares the round cap', async () => {
   const f = fixture({ discussionAgents: 3 })
   await f.call({ action: 'start', title: 'Catalog before tool return' })
@@ -170,7 +199,7 @@ test('discussion settings default to three and clamp invalid persisted counts wi
   assert.equal(normalizeConfig({}).humanConfirmation, false)
   for (const count of [0, 6, 1.5, '3']) assert.equal(normalizeConfig({ discussionAgents: count }).discussionAgents, 3)
   for (const count of [1, 5]) assert.equal(normalizeConfig({ discussionAgents: count, humanConfirmation: true }).discussionAgents, count)
-  assert.match(renderSettings(normalizeConfig({ humanConfirmation: true, discussionAgents: 5 }), []), /launch 5 distinct agents/)
+  assert.match(renderSettings(normalizeConfig({ humanConfirmation: true, discussionAgents: 5 }), []), /participant limit: 5 per stage/)
 })
 
 test('settings API validates integer discussion counts and selection API binds session, round and child', async () => {

@@ -14,7 +14,7 @@ The scope is what the user names. Otherwise it is the branch diff from its merge
 
 ## Fan out
 
-Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with four changes. Read the medium pool (`[medium]`) in place of `arena runners`. Copy the scope's uncommitted changes into each worktree. Spawn each reviewer as `generalPurpose`. In place of the arena task and rationale, give each reviewer the scope, the intent, and this brief (for every provider):
+Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with four changes. Read the medium pool (`[medium]`) in place of `arena runners`. Resolve each route using the shared [routing policy](../../references/models.md). Copy the scope's uncommitted changes into each worktree. Spawn each reviewer as `generalPurpose`. In place of the arena task and rationale, give each reviewer the scope, the intent, and this brief (for every provider):
 
 > Review this change for defects and verify its stated invariants. Find concrete counterexamples using a failing test, a repro script, or command output from the real code. For a design or plan, run a prototype or probe the current tree. Keep repros in your own worktree. Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
 

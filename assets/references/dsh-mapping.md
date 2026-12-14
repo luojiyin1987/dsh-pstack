@@ -17,7 +17,7 @@ Upstream already marks 34 of its 35 capability skills `disable-model-invocation:
 
 | Cursor | DSH | Required |
 |---|---|---|
-| `Task(subagent_type: …, model: …)` | `subagent(prompt, model?, reasoning_effort?)` | yes |
+| `Task(subagent_type: …, model: …)` | `subagent(prompt, provider?, model?, reasoning_effort?)`; explicit provider/model are supplied together | yes |
 | `Task` child that needs this conversation | `subagent_fork` | yes |
 | `environment: "cloud"` | local subagent in a git worktree | yes |
 | Spawn N workers in one message | `workflow` above ~3 slices | yes |
@@ -41,9 +41,9 @@ Upstream already marks 34 of its 35 capability skills `disable-model-invocation:
 |---|---|---|
 | `ketchup-video` | No video synthesis primitive here | `ketchup` plus `present` |
 | `make-bot-ui` wake path | No bot runtime or routine trigger to wake | Build the page; point its buttons at a webhook you own |
-| `eval`'s cross-vendor judge | This profile exposes one model provider | Upstream now runs deterministic checks before any judge, so a single-provider install still executes the load-bearing half. The judge stage degrades to a same-vendor read and the playbook says so |
+| `eval`'s cross-vendor judge | Available vendors depend on the calling session | Upstream now runs deterministic checks before any judge, so a single-provider install still executes the load-bearing half. The judge stage degrades to a same-vendor read and the playbook says so |
 | Cursor cloud verifier lanes (`shipping`, `autopilot-full`) | No isolated verifier VM | `subagent` verifiers that never wrote the code, in worktrees |
-| `setup-pstack` writing Cursor rules | Wrong host | Writes `references/models.md` in this bundle, or the project convention file |
+| `setup-pstack` writing Cursor rules | Wrong host | Use the plugin settings card; `references/models.md` describes routing and is not a writable configuration table |
 
 ## Coverage
 

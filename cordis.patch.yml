@@ -10,7 +10,7 @@
 # which overrides the whole block, so every field must stay listed.
 - insert:
     - id: skill-pstack
-      name: 'dsh-pstack'
+      name: '@zzalancelot/dsh-pstack'
       inject:
         - skills
         - webServer

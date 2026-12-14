@@ -104,6 +104,24 @@ test('host policy uses allowedModels, cannot be replaced by a global preference,
   assert.equal((await f.before({ provider: 'openai', model: 'code' })).kind, 'allow')
 })
 
+test('pool alternatives use complete eligible invocations and fallback receipts name the selected replacement', async t => {
+  const f = await fixture(t)
+  f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }, { provider: 'deepseek', model: 'pro' }] })
+  f.emit('tools/result', { agent: f.agent, name: 'subagent', arguments: { provider: 'openai', model: 'code' } }, { isError: true })
+  const result = await f.call('pstack_preflight', { binding: 'pool:strong', route: 'deepseek/pro', fallbackReason: 'openai/code failed; use the authorized deepseek/pro pool member and retain the failed result.' })
+  assert.deepEqual(result.resolved.invocation, { provider: 'deepseek', model: 'pro', reasoning_effort: 'max' })
+  assert.equal(result.fallback.route, 'deepseek/pro')
+  assert.equal((await f.before(result.resolved.invocation)).kind, 'allow')
+  await assert.rejects(f.call('pstack_preflight', { binding: 'pool:strong', route: 'outside/model' }), /not a candidate/)
+  await assert.rejects(f.call('pstack_preflight', { route: 'deepseek/pro' }), /requires.*binding/)
+  assert.equal((await f.call('pstack_preflight', { binding: 'pool:weak' })).resolved.route, 'inherit')
+  assert.deepEqual((await f.call('pstack_preflight', { binding: 'pool:weak' })).resolved.invocation, {})
+  const denied = await f.call('pstack_preflight', { binding: 'judgment-and-prose', route: 'deepseek/flash' })
+  assert.equal(denied.resolved.status, 'blocked')
+  assert.equal(denied.resolved.invocation, undefined)
+  assert.equal((await f.before({ provider: 'deepseek', model: 'flash' })).kind, 'deny')
+})
+
 test('incomplete native selection is a usage error, not an authorization failure, even after tools/result', async t => {
   const f = await fixture(t)
   f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'deepseek', model: 'pro' }] })

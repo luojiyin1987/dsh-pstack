@@ -1,7 +1,7 @@
 {
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dev.local.dsh-pstack",
-  "name": "dsh-pstack",
+  "name": "@zzalancelot/dsh-pstack",
   "version": "0.59.3",
   "manifestVersion": "0.15",
   "facets": {
@@ -13,6 +13,6 @@
   "subscriptions": [],
   "license": "MIT",
   "source": {
-    "repository": "https://github.com/cursor/plugins/tree/main/pstack"
+    "repository": "https://github.com/zzalancelot/dsh-pstack"
   }
 }

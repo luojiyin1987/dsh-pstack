@@ -27,7 +27,7 @@ Everything else lives in the asset directory this skill reports as its resource 
 
 ## Defaults
 
-Nothing here needs configuring first. Delegates inherit this session's model, subagent fan-out uses `subagent` until it is wide enough for `workflow`, and the decision log is `decisions.tsv`.
+Unconfigured roles and intentionally empty pools inherit the session model. Configured routes are resolved using the shared [routing policy](references/models.md) and runtime preflight. The decision log defaults to `decisions.tsv`.
 
 Read a playbook before working its steps. Read a skill body before routing to it. Never guess either from its title.
 
@@ -152,14 +152,14 @@ Delegate the work, own the result. You review every diff and write the summary.
 - **The settings live in this conversation, not in the file.** A child that opens `<resourceBase>/SKILL.md` on disk gets the packaged text with no Active settings appended - no roles, no pools, no decision log, no verification bar. Paste the part of it the child needs into the brief; never tell a child to go read the settings out of the skill.
 - **When `team_task_create` exists, register the slice before spawning.** Create the task, give the child a `name`, then `team_task_update` to reassign it to that name. Call `team_task_list` before waiting: an unowned pending task is one nobody will ever run, so reassign it or delete it instead of waiting on it. No team tools in this build means skip all of this and delegate directly.
 - Workers report `PASS`, `ISSUES`, or `BLOCKED` with evidence. A worker that can prove a defect lists every defect it can prove, not the first.
-- Set `model` and `reasoning_effort` only for slugs you confirmed with `list_subagent_models`. Omitted values inherit, which is right for most work.
+- Resolve delegation using the shared [routing policy](references/models.md). Pass the preflight invocation unchanged; omit selection fields only for a deliberate inherited result.
 
 ## Show the collaboration
 
 Keep the task narrative separate from parallel work. The main agent writes public explanations in ordinary assistant text, even when the model also emits reasoning blocks. Hidden reasoning is never the presentation channel.
 
 1. **Before parallel work, write in the body.** State the goal, acceptance criteria, each participant's scope, and whether their outputs will be combined or compared. Use the actual number of participants; never create three merely to fill a layout.
-2. **Open the container when supported.** If Active settings says `pstack_collaboration` is available, call it with `action: "start"` and a short `title`, and retain its `groupId`. Do this before spawning the workers. It observes the normal subagent lifecycle; it does not launch workers. Keep one container open per main agent, and finish it before starting another parallel round.
+2. **Open the container when supported.** If Active settings says `pstack_collaboration` is available, call it with `action: "start"` and a short `title`, and retain its `groupId`. Do this before spawning the workers. Choose `phase: "work"` for candidates or implementation, and `phase: "review"` for a separate reviewer stage. `participants` sets this stage's exact count, at most the configured limit; work defaults to the configured count and review to one. It observes the normal subagent lifecycle; it does not launch workers. Keep one container open per main agent, and finish it before starting another parallel round.
 3. **Let participants report in their columns.** Include this in every brief: "Send concise public progress notes in assistant text at meaningful checkpoints, then return your conclusion and evidence. Do not expose hidden chain-of-thought." The host streams public text, tool activity, real model identity and terminal results into the columns. Do not repeatedly copy their updates into the main body. External providers may expose only a final result; do not invent intermediate updates.
 4. **Choose and explain in the body.** After the participants settle, compare their evidence. State the chosen result and why, or explain how independent slices combine. Verify the integrated result on its real surface. Do not silently discard failed or blocked participants.
 5. **Summarize below the columns.** Call `pstack_collaboration` with `action: "finish"`, the original `groupId`, a concise `summary`, optional `selected` child names or ids, and `selectionReason` when selecting a result. The main agent authors this public summary; the panel never guesses a winner. Wait or stop unfinished workers before finishing the container. A new reviewer round gets its own container after the preceding one finishes.

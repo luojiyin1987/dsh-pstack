@@ -14,18 +14,18 @@ Every candidate gets the same prompt, so the prompt is the contract.
 
 1. State the artifact each candidate is producing.
 2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Pick the runners from the strong and medium pools (`[strong]` and `[medium]`) in this skill's Active settings, preferring different vendors after confirming routes with `list_subagent_models`. Use `pstack_preflight` for the pool and pass its complete `invocation` to `subagent`: `provider` and `model` together, plus `reasoning_effort` when specified. For an intentional inherited route, omit all three fields. Launch the configured discussion participant count, using separate briefs when a model repeats. A rejected route is not permission to choose another model silently: report the failure, resolve an authorized alternative, and record `fallbackReason` before substitution. Pick each subagent's reasoning level per the Subagents section of the **pstack** skill.
+3. Resolve candidate routes from the strong and medium pools (`[strong]` and `[medium]`) with the shared [routing policy](../../references/models.md), preferring different vendors. The configured discussion count is the default candidate count and the per-stage ceiling. Use complete preflight invocations, including configured effort; separate briefs may reuse a model when distinct eligible routes are unavailable. A one-seat setting supports one candidate plus a later independent review, with the limited comparison stated.
 4. Give each candidate its own output location (a git worktree where possible, otherwise `/tmp/arena-<slug>/candidate-<n>/`), per the **separate-before-serializing-shared-state** principle skill.
 
 ## Phase B: Fan out
 
-Spawn all N subagents in one turn via `subagent` (or `workflow` past about three), each with the task, the path to the shared grounding, its own output path, and instructions to produce the artifact and a short rationale naming the alternatives it considered and what it rejected. Prefer background / non-blocking spawn so they run in parallel.
+When panels are available, open a candidate container with `phase: "work"` and `participants: N`. Spawn all N native subagents concurrently, each with the task, shared grounding path, private output path and instructions to report its artifact, rationale and evidence. After all candidates settle, close this candidate container with a factual summary of the alternatives; no winner is implied by this stage summary. Do not leave it open while starting the judge.
 
 If a candidate produces no output, report the dropout and resolve it explicitly. Do not claim the configured participant count or a completed review was satisfied by a missing candidate.
 
 ## Phase C: Cross-judge
 
-After all Phase B candidates complete, spawn one readonly judge from the strong pool (`[strong]`) in this skill's Active settings. Resolve its route with `pstack_preflight` and use the complete invocation as in Phase A. Prefer a different vendor from the parent; if unavailable, explain the limitation. Route failures require an explicit authorized alternative or a reported skipped judge. While you read in Phase D, the judge scores each candidate, by path label, on each rubric criterion and recommends a base.
+After Phase B's candidate container is finished, open a separate container with `phase: "review"` and `participants: 1` when panels are available. Resolve one readonly judge from the strong pool using the shared routing policy; prefer an eligible vendor different from the parent. The judge scores every candidate against the rubric and recommends a base. Finish the review container after that one result, then perform Phase D. Report an unavailable judge explicitly; do not count the judge as another candidate or exceed the configured per-stage ceiling.
 
 ## Phase D: Pick a base
 

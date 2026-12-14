@@ -41,7 +41,7 @@ When the models file is missing and it matters, ask whether the user wants to pi
 
 Installing changes nothing until the user invokes a skill. The [README](../../../README.md) and [guide page 1](../../guides/01-setup.md) have the details. Offer to word their first prompt with them, per [`references/prompting.md`](references/prompting.md).
 
-If cost is the worry, say where the tokens go and how to spend fewer. pstack spends extra tokens on subagents and review panels. Rerun `/setup-pstack` and pick a smaller budget or cheaper models. A role set to `auto` or `inherit-parent` runs on the chat's model, which saves tokens when the chat runs on a cheaper model. A shorter panel list runs fewer subagents, one for each entry. Save `/pstack` for work that needs rigor.
+If cost is the worry, explain where tokens go. Use the plugin settings card to choose cheaper role/pool models, lower supported reasoning efforts or a smaller per-stage participant limit. Resolve the resulting choices through the shared [routing policy](../../references/models.md). Save `/pstack` for work that needs rigor; ordinary follow-ups after per-task completion do not need another discussion.
 
 This package is the DSH port. Confirm slugs with `list_subagent_models` before promising a multi-vendor panel. A step that needs a missing host feature stops with a one-line note; see `assets/references/dsh-mapping.md`.
 

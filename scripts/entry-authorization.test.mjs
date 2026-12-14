@@ -49,6 +49,32 @@ test('entry authorizes all verified role, extra and pool routes once, excluding 
   assert.equal(f.policies().length, 1)
 })
 
+test('current host settings are authoritative and never receive the removed legacy policy event', async () => {
+  const f = fixture({ models: { 'feature-refactoring': 'vendor/code' } })
+  const previousGet = f.ctx.get
+  let routes = [{ provider: 'vendor', model: 'code' }]
+  f.ctx.get = key => key === 'subagentModelSelection' ? { allowedRoutes: () => routes } : previousGet(key)
+  assert.equal((await f.enter()).status, 'existing')
+  assert.equal(f.policies().length, 0)
+  const agent = { session: f.session, options: { provider: 'parent', model: 'base' } }
+  assert.deepEqual(sessionAuthorization(agent, undefined, f.ctx).routes, ['vendor/code'])
+  routes = [{ provider: 'other', model: 'new' }]
+  assert.deepEqual(sessionAuthorization(agent, undefined, f.ctx).routes, ['other/new'])
+  routes = undefined
+  assert.deepEqual(sessionAuthorization(agent, undefined, f.ctx).routes, ['parent/base'])
+  routes = []
+  assert.deepEqual(sessionAuthorization(agent, undefined, f.ctx).routes, [])
+  assert.equal(f.policies().length, 0)
+})
+
+test('a current host without readable model settings does not write an unsupported authorization event', async () => {
+  const f = fixture({ models: { 'feature-refactoring': 'vendor/code' } })
+  const previousGet = f.ctx.get
+  f.ctx.get = key => key === 'sessionData' ? {} : previousGet(key)
+  assert.equal((await f.enter()).status, 'skipped')
+  assert.equal(f.policies().length, 0)
+})
+
 test('existing first policy is unchanged without even consulting the catalogue', async () => {
   const policy = { type: POLICY, data: { allowedModels: [{ provider: 'old', model: 'only' }] } }
   const f = fixture({ models: { 'bug-fix': 'vendor/new' } }, { events: [policy], resolveModelInfo: () => assert.fail('must not look up models') })

@@ -1,24 +1,20 @@
-# Model roles
+# Routing policy
 
-Roles are configured in the plugin card and appear in the mode body's Active settings; this page is the policy behind those choices, not a table the skills read.
+This is the shared routing procedure for the main agent, workers and bundled workflows. Current role/pool values come from the parent conversation's Active settings. The authoritative route decision is the calling session's `pstack_preflight` result, not this file, a remembered model slug or a global catalogue.
 
-This install exposes one subagent route, `deepseek-official/deepseek-flash`, confirmed with `list_subagent_models`. So the honest policy is short.
+## Resolve before delegation
 
-## Default
+1. The parent calls `pstack_preflight` with the intended role key or `pool:strong`, `pool:medium`, or `pool:weak`.
+2. Use `resolved.invocation` verbatim for a native child: explicit selection supplies both `provider` and `model`, plus `reasoning_effort` when present. `resolved.route=inherit` deliberately uses `{}` and omits all three selection fields. A CLI route is a separate process, never a native model slug.
+3. A pool exposes `eligible` candidates. To choose another eligible member, call preflight with the same `binding` and its exact `route`. This cannot select a route outside that binding or expand authorization. Current hosts read live model-selection settings; legacy hosts use their first session policy. Entering pstack never broadens an existing host policy. Choose different vendors when the workflow calls for them; report when no eligible diverse choice exists.
+4. Pass the resolved route/effort and relevant Active settings into the worker brief. A child reading this file or the packaged main skill does not receive the parent's dynamic settings and cannot call parent-only runtime tools. It reports routing failures to the parent.
 
-Omit `model` and `reasoning_effort`. Inherit the parent route. This is correct for almost every task and is the only choice that keeps working when routes change.
+## Failure and fallback
 
-## When more routes exist
+A failed explicit route does not become inheritance. Stop retrying a rejected invocation, retain its error, and ask preflight for an authorized alternative. Before substituting after a failure, call preflight with a concrete public `fallbackReason` explaining the failed route, replacement and limitation. For a pool replacement, also supply `binding` and `route`; the result names the resolved replacement. For an intentional parent-model substitute, record the reason without an explicit replacement route. The host still decides whether the eventual native invocation is allowed.
 
-pstack splits roles because model families differ: one for code, one for prose and judgment, a panel of different vendors for review. If those routes appear, apply this rule instead of a fixed table.
+An empty pool means deliberate inheritance. A nonempty pool with no eligible candidates means BLOCKED; it is not an empty pool. Do not drop model/provider/effort to conceal failure, guess a nearby slug, silently change vendors, or automatically rephrase a provider refusal. A missing preflight tool is an unavailable check, not proof that a configured route may run.
 
-- **Code and mechanical edits** — the strongest route available at a high reasoning level.
-- **Judgment, prose, and review** — a different vendor from the one that wrote the code. A second opinion from the same vendor is not a second opinion.
-- **Verification** — never the author's route at the author's reasoning level. Verification that costs the same as writing is how self-reports slip through.
-- **Wide fan-out** — the cheapest route that can still follow a brief, because the parent reads the reports, not the transcripts.
+## Report evidence
 
-## Hard rules
-
-- Confirm a slug with `list_subagent_models` before passing it. Never guess one from another environment or from memory.
-- If a route rejects a slug, do not retry it. Fall back to inherit and say so in the reply.
-- Reasoning effort is spent per delegate, not globally. Spending it on a verifier that only reruns a command wastes the budget that a hard design pass needed.
+Keep configured routes, preflight eligibility and actual participants separate. `spawnVerified` observes child output; current-task write evidence and independent verification are separate checks. A fallback reason records degradation, never permission or successful execution. Closeout reports actual routes, errors and the concrete substitute.
