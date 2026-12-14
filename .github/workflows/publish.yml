@@ -90,4 +90,4 @@ jobs:
       - name: Confirm the registry serves this version
         run: |
           version="$(node -p "require('./package.json').version")"
-          npm view "@zzalancelot/dsh-pstack@$version" version
+          npm view "ds-harness-pstack@$version" version

@@ -18,7 +18,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@zzalancelot/dsh-pstack',
+  id: 'ds-harness-pstack',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1245,7 +1245,7 @@ window.__ModuleLoader__.load({
 
       // The host addresses configuration by the installed package name.
       // Keep the prior keys as aliases for existing unscoped profile rows.
-      for (const bundle of ['@zzalancelot/dsh-pstack', 'dsh-pstack']) {
+      for (const bundle of ['ds-harness-pstack', '@zzalancelot/dsh-pstack', 'dsh-pstack']) {
         seat('plugins.row.config',
           { name: 'plugins.row.config', key: `${bundle}#skill-pstack`, inject: () => ({}) },
           SettingsCard)

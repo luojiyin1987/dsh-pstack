@@ -11,7 +11,7 @@
 # which overrides the whole block, so every field must stay listed.
 - insert:
     - id: skill-pstack
-      name: '@zzalancelot/dsh-pstack'
+      name: 'ds-harness-pstack'
       inject:
         - skills
         - webServer
@@ -60,5 +60,4 @@
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
           - id: read-only-policy
-            name: '@zzalancelot/dsh-pstack/research-policy'
-
+            name: 'ds-harness-pstack/research-policy'
