@@ -137,7 +137,7 @@ test('reload honors a saved automatic exit and expires an ended legacy per-task 
   assert.equal(past.snapshotEvents().some(event => event.type === 'subagent/model-selection-policy'), false)
 })
 
-test('installed host accepts a durable per-task exit after publishing turn/end', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
+test('installed host supports durable task exit and bounded candidate/review stages', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async () => {
   const root = process.env.DSH_HOST_MODULE_ROOT.replace(/\/?$/, '/')
   const host = name => import(pathToFileURL(root + name + '/lib/index.js').href)
   const { Context } = await host('cordis')
@@ -174,4 +174,38 @@ test('installed host accepts a durable per-task exit after publishing turn/end',
   assert.equal(session.deriveMessages().at(-1).source.name, 'pstack-off')
   assert.ok(session.snapshotEvents().every(event => !event.type.startsWith('pstack/')))
   assert.ok(session.snapshotEvents().every(event => event.type !== 'subagent/model-selection-policy'))
+  const { ToolsService } = await host('dsh-tools')
+  const { agentEvents } = await host('dsh-agent')
+  ctx.provide('systemPrompt', { tools: () => () => {} })
+  const tools = new ToolsService(ctx)
+  const panel = registerCollaboration(ctx, { discussionAgents: 3, runtime: { isActive: mode.isActive, retain: mode.retain, release: mode.release } })
+  const agent = { id: 'native-lead', sessionId: session.id, session, ctx }
+  session.append('user/message', { id: 'second-entry', role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
+  const call = (args, callId = 'work') => (tools.registered ? tools.registered('pstack_collaboration') : tools.get('pstack_collaboration')).execute(args, { agent, callId, signal: new AbortController().signal })
+  await call({ action: 'start', title: 'Three candidates' })
+  for (const id of ['a', 'b', 'c']) {
+    const child = create(`native-${id}`)
+    const exec = { agent, name: 'subagent', arguments: { name: id }, token: Symbol(id) }
+    assert.equal(tools.checkGuards(exec), undefined)
+    await agentEvents(ctx, agent).waterfall('tools/execute', exec, async () => {
+      ctx.emit('subagent/start', { id: child.id, parentSessionId: session.id, runId: id })
+      ctx.emit('subagent/end', { id: child.id, parentSessionId: session.id, runId: id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: `Candidate ${id}` }] })
+      return { isError: false, value: {}, content: [] }
+    })
+  }
+  assert.equal(tools.checkGuards({ agent, name: 'subagent', arguments: {}, token: Symbol('fourth') }).info.code, 'PSTACK_PARTICIPANT_LIMIT')
+  await call({ action: 'finish', groupId: 'work', summary: 'Three candidate results' })
+  await call({ action: 'start', phase: 'review', title: 'One reviewer' }, 'review')
+  const judge = create('native-judge'), exec = { agent, name: 'subagent', arguments: {}, token: Symbol('judge') }
+  assert.equal(tools.checkGuards(exec), undefined)
+  await agentEvents(ctx, agent).waterfall('tools/execute', exec, async () => {
+    ctx.emit('subagent/start', { id: judge.id, parentSessionId: session.id, runId: 'judge' })
+    ctx.emit('subagent/end', { id: judge.id, parentSessionId: session.id, runId: 'judge', stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'Compared all three candidates' }] })
+    return { isError: false, value: {}, content: [] }
+  })
+  await call({ action: 'finish', groupId: 'review', summary: 'Review complete' })
+  assert.equal(panel.query(session.id, 'review').agents.length, 1)
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+  await Promise.resolve()
+  assert.equal(mode.isActive(session), false)
 })
