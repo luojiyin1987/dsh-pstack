@@ -210,15 +210,16 @@ const failures = []
 const { seats, registrations, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
-const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
+const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'pstack-usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
 for (const key of expected) {
   if (typeof seats[key] !== 'function') failures.push(`no component registered for ${key}`)
 }
 const usageRegistration = registrations.find(entry =>
-  entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')
-if (!usageRegistration) failures.push('no registration for the composer usage cell')
-else if (!(usageRegistration.spec.priority < 0)) {
-  failures.push('the composer usage cell must shadow the built-in entry with a lower priority')
+  entry.spec.name === 'conversation.chat.assistant-actions' && entry.spec.id === 'pstack-usage')
+if (!usageRegistration) failures.push('no registration for the assistant-action usage cell')
+if (registrations.some(entry =>
+  entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')) {
+  failures.push('the built-in composer usage cell is still shadowed')
 }
 
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
@@ -319,21 +320,32 @@ for (const gate of ['per-task', 'always']) {
   instance.unmount()
 }
 
-// The composer usage cell is replaced by the conversation-wide pill. Its
+// The conversation-wide usage pill lives in the assistant action row. Its
 // detail dialog must expose per-model and per-session totals.
 {
   const instance = loadClient()
-  const usage = instance.seats['usage']
+  const usage = instance.seats['pstack-usage']
   if (typeof usage !== 'function') {
-    failures.push('no component registered for the composer usage cell')
+    failures.push('no component registered for the assistant-action usage cell')
   } else {
     try {
-      const props = { sessionId: 'usage-session', useProjection: () => undefined }
+      const snapshot = {
+        order: ['assistant-1'],
+        nodes: { get: key => key === 'assistant-1'
+          ? { kind: 'turn-tail', data: { closing: { finalNode: { messageId: 'message-1' } } } }
+          : undefined },
+      }
+      const props = {
+        sessionId: 'usage-session',
+        messageId: 'message-1',
+        useChat: select => select(snapshot),
+        useProjection: () => undefined,
+      }
       instance.render(usage, props)
       await instance.settle()
       let tree = instance.render(usage, props)
       let json = JSON.stringify(tree)
-      for (const text of ['总用量 1.2M tokens', '缓存命中 99.9%']) {
+      for (const text of ['pstack总用量 1.2M tok', '缓存命中 99.9%']) {
         if (!json.includes(text)) failures.push(`usage pill did not render ${text}`)
       }
       const find = (node, predicate, out = []) => {
@@ -354,6 +366,8 @@ for (const gate of ['per-task', 'always']) {
         }
         if (find(tree, node => node?.props?.role === 'dialog').length !== 1) failures.push('usage dialog is not rendered once')
       }
+      tree = instance.render(usage, { ...props, messageId: 'message-old' })
+      if (tree !== null) failures.push('usage pill stayed visible on a non-latest assistant message')
       instance.unmount()
       if (instance.timerCount() !== 0) failures.push('unmount left a usage poll scheduled')
     } catch (error) {

@@ -1269,15 +1269,29 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function latestAssistantMessageId(snapshot) {
+      if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes || typeof snapshot.nodes.get !== 'function') return undefined
+      for (let index = snapshot.order.length - 1; index >= 0; index--) {
+        const node = snapshot.nodes.get(snapshot.order[index])
+        if (node?.kind !== 'turn-tail') continue
+        const messageId = node.data?.closing?.finalNode?.messageId
+        return typeof messageId === 'string' && messageId !== '' ? messageId : undefined
+      }
+      return undefined
+    }
+
     function ConversationUsagePill(props) {
       const projected = typeof props.useProjection === 'function' ? props.useProjection('tokenUsage') : undefined
+      const isLatest = typeof props.useChat === 'function'
+        ? props.useChat(snapshot => latestAssistantMessageId(snapshot) === props.messageId)
+        : true
       const [data, setData] = React.useState(null)
       const [error, setError] = React.useState('')
       const [open, setOpen] = React.useState(false)
       const sessionId = props.sessionId
 
       React.useEffect(() => {
-        if (typeof sessionId !== 'string' || sessionId === '') {
+        if (!isLatest || typeof sessionId !== 'string' || sessionId === '') {
           setData(null)
           setError('')
           return undefined
@@ -1311,7 +1325,7 @@ window.__ModuleLoader__.load({
         }
         load()
         return () => { alive = false; clearTimeout(timer) }
-      }, [sessionId])
+      }, [isLatest, sessionId])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -1325,14 +1339,15 @@ window.__ModuleLoader__.load({
       const apiTotals = currentData?.totals && Number.isFinite(currentData.totals.totalTokens) ? currentData.totals : null
       const isFallback = apiTotals === null
       const totals = apiTotals ?? fallbackTotals(projected)
+      if (!isLatest) return null
       if (!totals || totals.totalTokens <= 0) return null
 
       const pillText = isFallback
-        ? `当前会话 ${formatCompactTokens(totals.totalTokens)} tokens`
-        : `总用量 ${formatCompactTokens(totals.totalTokens)} tokens · 缓存命中 ${formatPercent(totals.cacheHitPercent)}`
+        ? `当前会话 ${formatCompactTokens(totals.totalTokens)} tok`
+        : `pstack总用量 ${formatCompactTokens(totals.totalTokens)} tok · 缓存命中 ${formatPercent(totals.cacheHitPercent)}`
       const title = isFallback ? '全量统计暂不可用，仅显示当前会话 Token 用量' : '查看本次对话全部模型与子代理的 Token 用量'
       const icon = h('svg', {
-        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
         strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
         style: { flex: 'none' },
       },
@@ -1347,11 +1362,15 @@ window.__ModuleLoader__.load({
         'aria-expanded': open,
         onClick: () => setOpen(value => !value),
         style: {
-          display: 'inline-flex', alignItems: 'center', gap: 6, boxSizing: 'border-box',
-          maxWidth: '100%', padding: '1px 8px', border: 'none',
+          display: 'inline-flex', alignItems: 'center', gap: 4, boxSizing: 'border-box',
+          height: 'calc(28px + var(--dsh-content-font-delta, 0px))',
+          maxWidth: '100%', padding: '4px 6px', border: 'none',
           borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent',
           color: open ? 'var(--dsw-alias-label-secondary, #666)' : 'var(--dsw-alias-label-tertiary, #888)',
-          font: 'inherit', fontVariantNumeric: 'tabular-nums', lineHeight: 'inherit',
+          fontFamily: 'inherit', fontWeight: 'inherit',
+          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+          fontVariantNumeric: 'tabular-nums',
+          lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
           whiteSpace: 'nowrap', cursor: 'pointer',
         },
       }, icon, h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, pillText))
@@ -1477,8 +1496,8 @@ window.__ModuleLoader__.load({
       seat('conversation.input.left',
         { name: 'conversation.input.left', id: 'dsh-pstack-mode-mark', order: 0 },
         ModeMark)
-      seat('conversation.composer.dock',
-        { name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -1 },
+      seat('conversation.chat.assistant-actions',
+        { name: 'conversation.chat.assistant-actions', id: 'pstack-usage', order: 30 },
         ConversationUsagePill)
       seat('tool.call.toolview',
         { name: 'tool.call.toolview', key: 'pstack_collaboration' },
