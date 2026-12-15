@@ -696,6 +696,22 @@ if (card !== undefined) {
   instance.unmount()
 }
 
+// A new settings mount must use the host's last startup result without probing.
+for (const available of [true, false]) {
+  const host = { payload: { ...PAYLOAD, acp: [{ id: 'codex', path: '/fixture/codex', source: 'override',
+    available, checked: true, reviewSupported: true }] } }
+  const instance = loadClient({ host })
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  for (let mount = 0; mount < 2; mount++) {
+    instance.render(instance.seats['dsh-pstack'], { view: 'page' }); await instance.settle()
+    const tree = nodes(instance.render(instance.seats['dsh-pstack'], { view: 'page' }))
+    const option = tree.find(node => node.type === 'option' && node.props.value === 'codex')
+    if (!option || option.props.disabled !== !available || !option.children.join('').includes(available ? '只读独立评审' : '不可用')) failures.push('settings remount discarded the cached CLI startup result')
+    if (host.cliChecks?.length) failures.push('settings remount automatically reran CLI startup')
+    instance.unmount()
+  }
+}
+
 if (failures.length === 0) {
   console.log('client half renders: settings, mode marks, and live collaboration columns with a summary below')
 } else {

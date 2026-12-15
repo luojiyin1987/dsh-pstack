@@ -489,7 +489,7 @@ window.__ModuleLoader__.load({
         const initial = (state.acp ?? []).find(item => item.id === cli.id && item.path === path)
         const available = check ? check.status === 'ready' && check.available : initial?.available === true
         return { ...cli, path, available, checking: check?.status === 'checking',
-          checked: !!check, reviewSupported: check?.reviewSupported ?? cli.reviewSupported ?? cli.id === 'codex' }
+          checked: !!check || initial?.checked === true, reviewSupported: check?.reviewSupported ?? cli.reviewSupported ?? cli.id === 'codex' }
       }
       const allClis = [...candidates.values()].map(cliStatus)
       const visibleClis = allClis.filter(cli => !extraIds.has(cli.id))
