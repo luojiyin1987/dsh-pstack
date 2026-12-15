@@ -50,6 +50,38 @@ const PAYLOAD = {
   },
 }
 
+const USAGE_PAYLOAD = {
+  ok: true,
+  sessionId: 'usage-session',
+  generatedAt: 1700000000000,
+  totals: {
+    uncachedInputTokens: 1000, outputTokens: 23067, cacheReadTokens: 1000000, cacheWriteTokens: 500,
+    billedInputTokens: 1001500, totalTokens: 1234567, cacheHitPercent: 99.9,
+  },
+  routes: [
+    { route: 'deepseek-official/deepseek-flash', provider: 'deepseek-official', model: 'deepseek-flash',
+      uncachedInputTokens: 1000, outputTokens: 20000, cacheReadTokens: 979000, cacheWriteTokens: 0,
+      billedInputTokens: 980000, totalTokens: 1000000, cacheHitPercent: 99.9 },
+    { route: 'openai/gpt-6.1-sol', provider: 'openai', model: 'gpt-6.1-sol',
+      uncachedInputTokens: 0, outputTokens: 3067, cacheReadTokens: 21000, cacheWriteTokens: 500,
+      billedInputTokens: 21500, totalTokens: 24567, cacheHitPercent: 97.7 },
+  ],
+  sessions: [
+    { id: 'usage-session', parentSession: null, origin: null, delegationDepth: 0, isRoot: true, label: '主会话标题',
+      uncachedInputTokens: 800, outputTokens: 18000, cacheReadTokens: 881200, cacheWriteTokens: 0,
+      billedInputTokens: 882000, totalTokens: 900000, cacheHitPercent: 99.9,
+      routes: [{ route: 'deepseek-official/deepseek-flash' }, { route: 'openai/gpt-6.1-sol' }] },
+    { id: 'worker-a', parentSession: 'usage-session', origin: 'subagent', delegationDepth: 1, isRoot: false, label: 'Worker A',
+      uncachedInputTokens: 200, outputTokens: 5067, cacheReadTokens: 118800, cacheWriteTokens: 500,
+      billedInputTokens: 119500, totalTokens: 124567, cacheHitPercent: 99.4,
+      routes: [{ route: 'openai/gpt-6.1-sol' }] },
+  ],
+  sessionCount: 2,
+  subagentCount: 1,
+  complete: true,
+  issues: [],
+}
+
 /** Load the client half against stub React and a fake slot registry. */
 function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
   const source = readFileSync(join(ROOT, 'client.js'), 'utf8')
@@ -74,11 +106,12 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
       store[slot] = { deps, cleanup: run() }
     },
   }
+  const reactDom = { createPortal: node => node }
   const sandbox = {
     window: {
       __ModuleLoader__: { load: ({ id, factory }) => {
         if (id !== PACKAGE_NAME) throw new Error(`Client module ${id} does not match installed package ${PACKAGE_NAME}`)
-        sandbox.loaded = factory((name) => (name === 'react' ? react : {}))
+        sandbox.loaded = factory((name) => (name === 'react' ? react : name === 'react-dom' ? reactDom : {}))
       } },
       localStorage: { getItem: key => key === 'dsh-pstack:collaboration' ? gate : notes.get(key) ?? null,
         setItem: (key, value) => notes.set(key, value), removeItem: key => notes.delete(key) },
@@ -86,6 +119,10 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
     },
     console: { info: () => {}, error: () => {}, warn: () => {} },
     fetch: async (url, options) => {
+      if (String(url).includes('/usage')) {
+        if (host.rejectUsage) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'no session query service' }) }
+        return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(host.usage ?? USAGE_PAYLOAD)) }
+      }
       if (String(url).endsWith('/cli-check')) {
         const request = JSON.parse(options.body)
         host.cliChecks = [...(host.cliChecks ?? []), request]
@@ -130,7 +167,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
       observe() {}
       disconnect() { this.disconnected = true }
     },
-    document: {},
+    document: { body: {} },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId },
     clearTimeout: id => timers.delete(id),
   }
@@ -138,10 +175,12 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
   vm.runInContext(source, sandbox)
 
   const seats = {}
+  const registrations = []
   sandbox.loaded.apply({
     slots: {
       inject: (_name, callback) => callback(),
       register: (spec, component) => {
+        registrations.push({ spec, component })
         seats[spec.key ?? spec.id ?? spec.name] = component
         return () => {}
       },
@@ -149,6 +188,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
   })
   return {
     seats,
+    registrations,
     notes,
     observers,
     poll: () => { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(run => run()) },
@@ -167,12 +207,18 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
 }
 
 const failures = []
-const { seats, render, settle } = loadClient()
+const { seats, registrations, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
-const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
+const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
 for (const key of expected) {
   if (typeof seats[key] !== 'function') failures.push(`no component registered for ${key}`)
+}
+const usageRegistration = registrations.find(entry =>
+  entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')
+if (!usageRegistration) failures.push('no registration for the composer usage cell')
+else if (!(usageRegistration.spec.priority < 0)) {
+  failures.push('the composer usage cell must shadow the built-in entry with a lower priority')
 }
 
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
@@ -271,6 +317,49 @@ for (const gate of ['per-task', 'always']) {
     if (active && !JSON.stringify(tree).includes(busy ? '执行中' : '空闲中')) failures.push('mark ignored the native session-status Map')
   }
   instance.unmount()
+}
+
+// The composer usage cell is replaced by the conversation-wide pill. Its
+// detail dialog must expose per-model and per-session totals.
+{
+  const instance = loadClient()
+  const usage = instance.seats['usage']
+  if (typeof usage !== 'function') {
+    failures.push('no component registered for the composer usage cell')
+  } else {
+    try {
+      const props = { sessionId: 'usage-session', useProjection: () => undefined }
+      instance.render(usage, props)
+      await instance.settle()
+      let tree = instance.render(usage, props)
+      let json = JSON.stringify(tree)
+      for (const text of ['总用量 1.2M tokens', '缓存命中 99.9%']) {
+        if (!json.includes(text)) failures.push(`usage pill did not render ${text}`)
+      }
+      const find = (node, predicate, out = []) => {
+        if (!node || typeof node !== 'object') return out
+        if (predicate(node)) out.push(node)
+        for (const child of node.children ?? []) find(child, predicate, out)
+        return out
+      }
+      const button = find(tree, node => node?.type === 'button' && node?.props?.['aria-haspopup'] === 'dialog')[0]
+      if (!button) failures.push('usage pill has no dialog button')
+      else {
+        button.props.onClick()
+        tree = instance.render(usage, props)
+        json = JSON.stringify(tree)
+        for (const text of ['Token 用量', '1,234,567 tokens', '按模型', '按会话', 'Worker A',
+          'deepseek-official/deepseek-flash', 'openai/gpt-6.1-sol', '缓存写入', '本次对话 · 2 个会话 · 1 个子代理']) {
+          if (!json.includes(text)) failures.push(`usage dialog did not render ${text}`)
+        }
+        if (find(tree, node => node?.props?.role === 'dialog').length !== 1) failures.push('usage dialog is not rendered once')
+      }
+      instance.unmount()
+      if (instance.timerCount() !== 0) failures.push('unmount left a usage poll scheduled')
+    } catch (error) {
+      failures.push(`usage pill: ${error.message}`)
+    }
+  }
 }
 
 // The pool columns: three of them, each with an add button that opens an inline picker.
