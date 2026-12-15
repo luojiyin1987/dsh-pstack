@@ -34,7 +34,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - name: Check generated resources are committed
-        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md
+        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
       - name: Run checks
         shell: bash
         run: |

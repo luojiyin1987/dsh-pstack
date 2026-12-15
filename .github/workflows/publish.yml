@@ -37,7 +37,7 @@ jobs:
       - run: npm run build
       # Generated resources must already be committed, or the tarball carries stale ones.
       - name: Generated resources are committed
-        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md
+        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
       - run: npm run check
       - run: npm run test:decisions
       # The tag must name the version being published, or npm rejects the upload.

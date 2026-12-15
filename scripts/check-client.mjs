@@ -552,7 +552,9 @@ if (card !== undefined) {
   let popup = preview()
   if (!popup || popup.props.style.width !== 200 || popup.props.style.position !== 'fixed' || popup.props.style.pointerEvents !== 'none') failures.push('5-second avatar preview is missing or can capture the pointer')
   if (popup?.props.style.left !== 8 || popup.props.style.top >= 500) failures.push('avatar preview leaves the viewport')
-  if (popup?.children[0].props.src !== '/api/dsh-pstack/avatar-original.gif' || popup.children[0].props.src === icon().children[0].props.src
+  const originalSource = popup?.children[0].props.src ?? ''
+  if (!originalSource.startsWith('data:image/gif;base64,') || !Buffer.from(originalSource.split(',')[1] ?? '', 'base64').equals(readFileSync(join(ROOT, 'assets/avatar/lauren-tan-original.gif')))
+    || originalSource === icon().children[0].props.src
     || popup.children[0].props.style.objectFit !== 'contain' || popup.children[0].props.style.borderRadius !== 0) failures.push('avatar preview does not use the uncropped original GIF')
   icon().props.onMouseLeave()
   if (preview()) failures.push('avatar preview did not disappear immediately on icon leave')
