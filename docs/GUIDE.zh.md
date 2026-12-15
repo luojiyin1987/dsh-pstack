@@ -110,6 +110,8 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 2. 用 `pstack_task_list`、`pstack_task_get` 查看状态、分支信息和错误；用 `pstack_task_wait` 等待进展，单次最长 120 秒。
 3. 用 `pstack_task_cancel` 取消排队或执行中的任务；审查各任务提交、运行集成检查，再明确整合选定分支。
 
+列表和未指定 `taskId` 的等待操作返回含 `tasks` 数组的对象。指定 `taskId` 时等待操作直接返回单个任务。工作会话必须在当前轮调用 `pstack_closeout`，并在最终报告首行单独写 `PASS`、`ISSUES` 或 `BLOCKED`。只有 `VERIFIED` 或 `VERIFIED_WITH_DEGRADATION` 配合 `PASS` 才算交付。排队、启动、执行、等待输入以及本轮失败的任务都会阻止协调会话通过收尾。
+
 `taskConcurrency` 控制同时执行的任务数，范围 1–8、默认 4；超出的任务排队，每个协调会话的任务树最多容纳 32 项。list/get/wait 调用会刷新状态，并在空位出现时启动排队任务。取消保留分支信息。执行失败会记录在任务中；启用模式时缺少前置服务会返回 HTTP 503 和简明原因。缺少 worktree 服务时会指出 bundle 名称，并提示安装或启用后重启 DSH。非活跃协调会话、任务工作会话和子代理调用任务工具会收到权限检查错误；工具即使已注册，执行时仍检查这些条件。
 
 ## 并行展示与交付

@@ -161,6 +161,8 @@ Enable multi-session task mode in the composer pstack status menu for the coordi
 
 Use `pstack_task_create`, `pstack_task_list`, `pstack_task_get`, `pstack_task_wait` and `pstack_task_cancel` to split independent work. Each task gets its own Session, Git worktree and branch. Only the active root coordinator may manage tasks; task workers may use `pstack_subagent` but may not create more tasks. Workers commit implementation on their branches and never push or auto-merge. Review those commits and integrate them explicitly from the coordinator. `taskConcurrency` controls simultaneous tasks (1–8, default 4); each coordinator tree holds at most 32 tasks.
 
+Read the `tasks` array from list and untargeted wait. A targeted wait returns one task. Keep observing until workers settle. Each worker must run `pstack_closeout` and start its final report with a standalone `PASS`, `ISSUES` or `BLOCKED`. Only a verified closeout followed by `PASS` counts as delivery. Report failed tasks and any degraded verification to the operator. Never claim completion while work remains queued, starting, running or waiting for input.
+
 ## Show the collaboration
 
 Keep the task narrative separate from parallel work. The main agent writes public explanations in ordinary assistant text, even when the model also emits reasoning blocks. Hidden reasoning is never the presentation channel.

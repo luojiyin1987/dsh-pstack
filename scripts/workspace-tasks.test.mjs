@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { registerSessionRuntime } from '../lib/session-runtime.mjs'
+import { projectFingerprint } from '../lib/project-checks.mjs'
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
@@ -27,14 +29,16 @@ async function fixture(t, options = {}) {
     async wait(request) { calls.push(['wait', request]); const state = states.get(request.sessionId); return { reason: state.pendingInput.length ? 'input-required' : state.running ? 'timeout' : 'idle', state, output: { records: [], truncated: false } } },
     async cancel(request) { calls.push(['cancel', request]); states.set(request.sessionId, { running: false, queue: [], pendingInput: [] }); return { accepted: true } },
   }
+  const roots = new WeakMap()
   const services = {
+    workingDirectory: { get: session => roots.get(session) ?? session.header.cwd },
     sessionController: controller,
     sessions: { get: id => agents.get(id)?.session, flush: async () => {} },
     tools: { register(definition) { definitions.set(definition.name, { definition, argumentCount: arguments.length }) } },
     worktrees: { async create(agent, request) {
       calls.push(['worktree', agent.session.id, request]); if (options.fail === 'worktree') throw new Error('worktree failed')
       const path = join(cwd, agent.session.id); await mkdir(path)
-      agent.session.header.cwd = path
+      roots.set(agent.session, path)
       return { path, branch: request.name, baseCommit: 'a'.repeat(40), repositoryRoot: cwd }
     } },
   }
@@ -49,6 +53,17 @@ async function fixture(t, options = {}) {
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
   const tasks = make()
   return { tasks, make, root, ctx, runtime, settings, services, deferredServices, calls, definitions, agents, states, cwd }
+}
+function finishChild(f, task, verdict = 'VERIFIED', report = 'PASS') {
+  const session = f.agents.get(task.sessionId).session
+  session.append('turn/start', {})
+  if (verdict) {
+    session.append('tool/call', { callId: 'audit', name: 'pstack_closeout' })
+    session.append('tool/result', { message: { source: { callId: 'audit' },
+      content: [{ type: 'text', text: JSON.stringify({ verdict }) }] } })
+  }
+  session.append('assistant/message', { message: { content: [{ type: 'text', text: report }] } })
+  session.append('turn/end', { reason: { kind: 'completed' } })
 }
 const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', writeScopes: ['lib'], base: 'local-base' }
 
@@ -160,7 +175,7 @@ test('concurrency, base resolution, marker, brief, completion and queue scheduli
   assert.match(prompt.content[0].text, /pstack_verify and pstack_closeout/)
   assert.match(prompt.content[0].text, /Do not commit .pstack or decisions.tsv/)
   f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
-  f.agents.get(a.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  finishChild(f, a)
   const done = await f.tasks.wait(f.root, { taskId: a.id, timeoutSeconds: 0 })
   assert.equal(done.status, 'completed')
   assert.equal((await f.tasks.get(f.root, c.id)).status, 'running')
@@ -369,7 +384,7 @@ test('HTTP toggle rejects during a long wait instead of taking effect after comp
     assert.equal(await f.tasks.isEnabled('root'), true)
   } finally {
     f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
-    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    finishChild(f, task)
     release(); await waiting
   }
   assert.equal(await f.tasks.isEnabled('root'), true)
@@ -451,7 +466,7 @@ for (const failure of ['state', 'wait', 'timeout']) test(`observation ${failure}
   await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
   f.services.sessionController.state = state; f.services.sessionController.wait = wait
   f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
-  f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  finishChild(f, task)
   assert.deepEqual(await f.tasks.taskSwitchLock('root'), { locked: false, reason: '' })
   assert.equal(await f.tasks.setEnabled('root', false), false)
 })
@@ -585,7 +600,7 @@ test('cached live tasks reject admission before a root state read can hide concu
   try {
     blockRoot = false
     f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
-    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    finishChild(f, task)
     assert.deepEqual(await f.tasks.taskSwitchLock('root'), { locked: false, reason: '' })
   } finally { release() }
   assert.deepEqual(await toggling, { kind: 'rejected', code: 'PSTACK_TASK_MODE_LOCKED' })
@@ -618,7 +633,7 @@ test('cold admission reserves the queue before state reads so polling cannot era
   let snapshot
   try {
     f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
-    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    finishChild(f, task)
     snapshot = await cold.taskSwitchLock('root')
   } finally { release() }
   assert.equal(snapshot.locked, true)
@@ -721,7 +736,7 @@ test('cold toggle immediately rejects behind an older refresh that completes a l
     await assert.rejects(cold.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
     assert.equal(firstDone, false)
     f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
-    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    finishChild(f, task)
   } finally { release() }
   assert.equal((await listing)[0].status, 'completed')
   assert.equal(await cold.isEnabled('root'), true)
@@ -1059,4 +1074,102 @@ for (const phase of ['resolve', 'ensure-resolve', 'ensure']) test(`hung cold ${p
   delete f.services.workingDirectory
   assert.equal(await within(() => tasks.isEnabled('root')), true)
   assert.equal(await within(() => tasks.setEnabled('root', false)), false)
+})
+
+test('a rejected create cannot leave a dispatchable task or consume an id', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const dir = join(f.cwd, '.pstack/workspace-tasks'), file = join(dir, 'root.json')
+  await rm(file)
+  await mkdir(file)
+  await assert.rejects(f.tasks.create(f.root, taskArgs))
+  assert.deepEqual(await readdir(dir), ['root.json'])
+  await rm(file, { recursive: true })
+  assert.deepEqual(await f.tasks.list(f.root), [])
+  assert.deepEqual(f.calls, [])
+  assert.equal((await f.tasks.create(f.root, taskArgs)).id, 'task-1')
+})
+
+for (const [verdict, report, expected] of [
+  ['VERIFIED', 'BLOCKED', 'failed'], ['VERIFIED', 'ISSUES', 'failed'],
+  ['NOT_VERIFIED', 'PASS', 'failed'], [null, 'PASS', 'failed'],
+  ['VERIFIED', '', 'failed'], ['VERIFIED', 'PASS? BLOCKED', 'failed'], ['VERIFIED_WITH_DEGRADATION', 'PASS\nWith evidence', 'completed'],
+]) test(`restored worker needs a current receipt and PASS report (${verdict}, ${report.split('\n')[0]})`, async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  finishChild(f, task)
+  finishChild(f, task, verdict, report)
+  f.states.get(task.sessionId).running = false
+  const restored = await f.make().get(f.root, task.id)
+  assert.equal(restored.status, expected)
+  if (expected === 'failed') assert.match(restored.error, /delivery not confirmed/)
+  else assert.equal(restored.verdict, verdict)
+})
+
+test('restored worker rejects a VERIFIED receipt followed by another tool call and PASS report', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  finishChild(f, task)
+  const session = f.agents.get(task.sessionId).session
+  session.events.splice(-2, 0, { type: 'tool/call', data: { callId: 'later', name: 'read' } },
+    { type: 'tool/result', data: { message: { source: { callId: 'later' }, content: [{ type: 'text', text: 'Changed evidence' }] } } })
+  f.states.get(task.sessionId).running = false
+  const restored = await f.make().get(f.root, task.id)
+  assert.equal(restored.status, 'failed')
+  assert.match(restored.error, /delivery not confirmed.*pstack_closeout must be the last tool call/)
+})
+
+test('fresh active sessions can opt in, outstanding work blocks closeout without dispatch and successful delivery releases it', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  const holds = new Set()
+  const settings = normalizeConfig({ taskConcurrency: 1, verificationCli: '', models: { 'feature-refactoring': 'inherit' } })
+  const hooks = new Map()
+  const runtime = registerSessionRuntime({ ...f.ctx, on: (key, fn) => hooks.set(key, fn) }, settings, {
+    isActive: session => session.active, retain: (_, key) => holds.add(key), release: (_, key) => holds.delete(key),
+  })
+  const tasks = registerWorkspaceTasks(f.ctx, settings, runtime)
+  assert.equal(runtime.query('root'), null)
+  assert.deepEqual(runtime.execution('root'), { coordinator: '', participants: [] })
+  assert.equal(runtime.execution('missing'), null)
+  f.states.get('root').running = true
+  assert.equal((await tasks.taskSwitchLock('root')).locked, true)
+  f.states.get('root').running = false
+  await tasks.setEnabled('root', true)
+  assert.equal(runtime.query('root'), null)
+  hooks.get('session/event')(f.root.session, { type: 'pstack/audit', data: { kind: 'task', taskId: 'parent-task',
+    fingerprint: await projectFingerprint(f.cwd, settings.decisionLog) } })
+  const a = await tasks.create(f.root, taskArgs), b = await tasks.create(f.root, taskArgs)
+  assert.equal(holds.size, 1)
+  assert.deepEqual(runtime.execution('root').participants.map(p => p.label), ['task-1 执行中', 'task-2 排队中'])
+  assert.equal(f.agents.get(a.sessionId).session.header.cwd, f.cwd)
+  assert.equal(tasks.visible(f.agents.get(a.sessionId)), false)
+  f.states.get(a.sessionId).pendingInput = ['confirm']
+  const report = await runtime.closeout(f.root, 'read-only')
+  assert.equal(report.verdict, 'NOT_VERIFIED')
+  assert.equal(report.issues.filter(i => i.kind === 'workspace').length, 2)
+  assert.match(runtime.execution('root').participants[0].label, /等待输入/)
+  f.states.set(a.sessionId, { running: false, pendingInput: [], queue: [] })
+  finishChild(f, a)
+  const queued = await runtime.closeout(f.root, 'read-only')
+  assert.equal(queued.verdict, 'NOT_VERIFIED')
+  assert.equal(f.calls.filter(([name]) => name === 'create').length, 1)
+  const started = await tasks.get(f.root, b.id)
+  f.states.get(started.sessionId).running = false
+  finishChild(f, started)
+  const done = await runtime.closeout(f.root, 'read-only')
+  assert.deepEqual(done.issues, [])
+  assert.equal(done.verdict, 'VERIFIED', JSON.stringify(done))
+  assert.equal(holds.size, 0)
+  assert.deepEqual(runtime.execution('root').participants, [])
+  const failed = await tasks.create(f.root, taskArgs)
+  f.states.get(failed.sessionId).running = false
+  finishChild(f, failed, 'NOT_VERIFIED', 'BLOCKED')
+  const blocked = await runtime.closeout(f.root, 'read-only')
+  assert.equal(blocked.verdict, 'NOT_VERIFIED')
+  assert.match(blocked.message, /BLOCKED/)
+  hooks.get('session/event')(f.root.session, { type: 'pstack/audit', data: { kind: 'task', taskId: 'fresh-task',
+    fingerprint: await projectFingerprint(f.cwd, settings.decisionLog) } })
+  assert.equal((await runtime.closeout(f.root, 'read-only')).verdict, 'VERIFIED')
 })

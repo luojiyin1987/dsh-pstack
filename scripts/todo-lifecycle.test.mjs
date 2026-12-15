@@ -211,3 +211,24 @@ test('bundled entry, playbooks and multi-agent skills require truthful todo reco
     assert.match(body, /`pending`/, file)
   }
 })
+
+test('long session reconciliation reads only the last chunk and subsequent changes', async () => {
+  const f = fixture(), reads = []
+  Object.defineProperty(f.session, 'seq', { get: () => f.events.length })
+  f.session.snapshotEvents = (start, end) => {
+    reads.push([start, end])
+    return f.events.slice(start, end)
+  }
+  registerTodoLifecycle(f.ctx, () => true)
+  for (let i = 0; i < 4096; i++) f.session.append('assistant/message', {})
+  f.session.append('todo/write', { todos: plan() })
+  f.session.append('turn/end', {})
+  await Promise.resolve()
+  assert.equal(readTodos(f.session)[0].status, 'pending')
+  assert.deepEqual(reads, [[4034, 4098], [4098, 4099]])
+  f.session.append('todo/write', { todos: plan() })
+  f.session.append('turn/end', {})
+  f.session.append('turn/start', { turn: 2 })
+  await Promise.resolve()
+  assert.deepEqual(readTodos(f.session), [])
+})

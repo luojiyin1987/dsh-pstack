@@ -106,6 +106,8 @@ Each task runs in an independent Session with its own Git worktree and branch. O
 2. Use `pstack_task_list` and `pstack_task_get` to inspect status, branch metadata and errors; `pstack_task_wait` observes progress with a timeout of at most 120 seconds.
 3. Use `pstack_task_cancel` to cancel queued or active work. Review task commits, run integrated checks and explicitly integrate the chosen branches.
 
+List and wait without `taskId` return an object with a `tasks` array. A targeted wait returns one task. Workers must run `pstack_closeout` in the current turn and put `PASS`, `ISSUES` or `BLOCKED` on the first line of their final report. Delivery requires `VERIFIED` or `VERIFIED_WITH_DEGRADATION` followed by `PASS`. Queued, starting, running or waiting work and failures in the current assignment block coordinator closeout.
+
 `taskConcurrency` allows 1–8 simultaneous tasks (default 4); excess work queues, and each coordinator tree supports at most 32 tasks. List/get/wait calls refresh status and admit queued tasks as slots free up. Cancellation retains branch metadata. Task execution errors are stored on the task; enabling the mode returns HTTP 503 with a concise reason when a prerequisite is missing. A missing worktree service names the bundle and requests installation/enabling plus a DSH restart. Inactive coordinators, task workers and subagents receive the task-tool guard error. Registered tools still enforce these checks when executed.
 
 ## Collaboration and delivery
