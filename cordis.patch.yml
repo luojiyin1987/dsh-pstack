@@ -23,7 +23,7 @@
 
     # Native authorization, approvals, cancellation and guards remain in force.
     - id: pstack-native-delegate
-      name: '@deepseek-ai/dsh-tool-subagent'
+      name: 'ds-harness-pstack/native-delegate'
       config:
         provider: spawn
         toolName: pstack_delegate

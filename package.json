@@ -16,6 +16,7 @@
       "import": "./client.js",
       "default": "./client.js"
     },
+    "./native-delegate": "./lib/native-delegate.mjs",
     "./research-policy": "./lib/research-policy.mjs",
     "./package.json": "./package.json"
   },

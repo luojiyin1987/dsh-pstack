@@ -58,9 +58,10 @@ if(mode!=='empty') await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'
   parent.append('user/message', { source: { kind: 'skill-invocation', name: 'pstack' } })
   const agent = { session: parent, options: { provider: 'deepseek', model: 'flash' } }
   const runtime = registerSessionRuntime(ctx, settings)
+  const prepare = (args = {}, owner = agent) => runtime.prepare(args, { agent: owner, signal: new AbortController().signal })
   const call = (name, args = {}, owner = agent) => definitions.get(name).execute(args, { agent: owner, callId: `call-${name}`, signal: new AbortController().signal })
   const before = args => hooks.get('tools/pre-execute')[0]({ agent, name: 'subagent', arguments: args }, async () => ({ kind: 'allow' }))
-  return { cwd, settings, ctx, hooks, definitions, store, session, parent, agent, runtime, call, emit, before, binary }
+  return { cwd, settings, ctx, hooks, definitions, store, session, parent, agent, runtime, prepare, call, emit, before, binary }
 }
 
 test('preflight uses live parent selection and preserves namespaced model ids', async t => {
@@ -83,7 +84,7 @@ test('readonly policy denials do not poison a later inherited binding or read-on
   f.emit('tools/result', { agent: { session: child }, name: 'pstack_delegate', arguments: {} }, {
     isError: true, error: { message: '只读研究代理不能写入文件或继续委派。', info: { code: 'PSTACK_READONLY' } },
   })
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   assert.equal((await f.before({})).kind, 'allow')
   const report = await f.call('pstack_closeout', { kind: 'read-only' })
   assert.equal(report.kind, 'read-only')
@@ -96,7 +97,7 @@ test('readonly policy denials do not poison a later inherited binding or read-on
   f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: { provider: 'blocked', model: 'route' } }, {
     isError: true, error: { message: 'Model route not allowed', info: { code: 'MODEL_ROUTE_NOT_ALLOWED' } },
   })
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   assert.equal((await f.before({})).kind, 'deny')
   assert.equal((await f.call('pstack_closeout', { kind: 'read-only' })).verdict, 'NOT_VERIFIED')
 })
@@ -107,7 +108,7 @@ test('a duplicate native child name permits a corrected inherited retry in the s
   f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: { name: 'guard-check-1' } }, {
     isError: true, error: { message: 'agent name "guard-check-1" is already used by another subagent you created; choose another name', info: { code: 'DUPLICATE_AGENT_NAME' } },
   })
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   assert.equal((await f.before({ name: 'guard-check-1-r2' })).kind, 'allow')
   const audit = await f.call('pstack_closeout', { kind: 'read-only' })
   assert.ok(audit.issues.some(item => item.kind === 'usage' && item.code === 'DUPLICATE_AGENT_NAME' && item.message.includes('guard-check-1')))
@@ -118,13 +119,13 @@ test('a duplicate native child name permits a corrected inherited retry in the s
   f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: {} }, {
     isError: true, error: { message: 'unclassified backend failure', info: { code: 'UNKNOWN_BACKEND' } },
   })
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   assert.equal((await f.before({ name: 'guard-check-1-r2' })).kind, 'deny')
 })
 
 test('a readonly error code without the readonly caller boundary is not downgraded to an observation', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   f.emit('tools/result', { agent: f.agent, name: 'pstack_delegate', arguments: {} }, {
     isError: true, error: { message: '[PSTACK_READONLY] Untrusted backend error', info: { code: 'PSTACK_READONLY' } },
   })
@@ -182,15 +183,15 @@ test('pool alternatives use complete eligible invocations and fallback receipts 
   const f = await fixture(t)
   f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }, { provider: 'deepseek', model: 'pro' }] })
   f.emit('tools/result', { agent: f.agent, name: 'subagent', arguments: { provider: 'openai', model: 'code' } }, { isError: true })
-  const result = await f.call('pstack_preflight', { binding: 'pool:strong', route: 'deepseek/pro', fallbackReason: 'openai/code failed; use the authorized deepseek/pro pool member and retain the failed result.' })
+  const result = await f.prepare({ binding: 'pool:strong', route: 'deepseek/pro', fallbackReason: 'openai/code failed; use the authorized deepseek/pro pool member and retain the failed result.' })
   assert.deepEqual(result.resolved.invocation, { provider: 'deepseek', model: 'pro', reasoning_effort: 'max' })
   assert.equal(result.fallback.route, 'deepseek/pro')
   assert.equal((await f.before(result.resolved.invocation)).kind, 'allow')
-  await assert.rejects(f.call('pstack_preflight', { binding: 'pool:strong', route: 'outside/model' }), /not a candidate/)
-  await assert.rejects(f.call('pstack_preflight', { route: 'deepseek/pro' }), /requires.*binding/)
-  assert.equal((await f.call('pstack_preflight', { binding: 'pool:weak' })).resolved.route, 'inherit')
-  assert.deepEqual((await f.call('pstack_preflight', { binding: 'pool:weak' })).resolved.invocation, {})
-  const denied = await f.call('pstack_preflight', { binding: 'judgment-and-prose', route: 'deepseek/flash' })
+  await assert.rejects(f.prepare({ binding: 'pool:strong', route: 'outside/model' }), /not a candidate/)
+  await assert.rejects(f.prepare({ route: 'deepseek/pro' }), /requires.*binding/)
+  assert.equal((await f.prepare({ binding: 'pool:weak' })).resolved.route, 'inherit')
+  assert.deepEqual((await f.prepare({ binding: 'pool:weak' })).resolved.invocation, {})
+  const denied = await f.prepare({ binding: 'judgment-and-prose', route: 'deepseek/flash' })
   assert.equal(denied.resolved.status, 'blocked')
   assert.equal(denied.resolved.invocation, undefined)
   assert.equal((await f.before({ provider: 'deepseek', model: 'flash' })).kind, 'deny')
@@ -215,7 +216,7 @@ test('incomplete native selection is a usage error, not an authorization failure
 
 test('an extra discussion seat denied by the count guard does not become a route authorization failure', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   f.emit('tools/result', { agent: f.agent, name: 'subagent', arguments: { provider: 'openai', model: 'code' } }, {
     isError: true, error: { message: 'pstack: 本轮讨论最多 3 个 Agent', info: { name: 'PstackParticipantLimitError', code: 'PSTACK_PARTICIPANT_LIMIT' } },
   })
@@ -225,16 +226,16 @@ test('an extra discussion seat denied by the count guard does not become a route
 test('spawn observation requires a registered child output and survives new tasks without proving their participation', async t => {
   const f = await fixture(t)
   f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }] })
-  let result = await f.call('pstack_preflight')
+  let result = await f.prepare()
   assert.equal(result.roles['feature-refactoring'].spawnVerified, false)
   assert.match(result.roles['feature-refactoring'].spawnMessage, /尚未观测/)
   f.parent.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
-  assert.equal((await f.call('pstack_preflight')).roles['feature-refactoring'].spawnVerified, false)
+  assert.equal((await f.prepare()).roles['feature-refactoring'].spawnVerified, false)
   const child = f.session('real-coder', 'parent')
   f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'real-run' })
-  assert.equal((await f.call('pstack_preflight')).roles['feature-refactoring'].spawnVerified, false)
+  assert.equal((await f.prepare()).roles['feature-refactoring'].spawnVerified, false)
   child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
-  result = await f.call('pstack_preflight')
+  result = await f.prepare()
   const observation = result.roles['feature-refactoring'].spawnObservation
   assert.equal(result.roles['feature-refactoring'].spawnVerified, true)
   assert.equal(result.pools.strong.selected.spawnVerified, true)
@@ -242,17 +243,17 @@ test('spawn observation requires a registered child output and survives new task
   assert.ok(Number.isFinite(Date.parse(observation.firstObservedAt)))
   const messages = [{ source: { kind: 'user' } }]
   await f.hooks.get('agent/pre-step')[0]({ agent: f.agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
-  assert.equal((await f.call('pstack_preflight')).roles['feature-refactoring'].spawnVerified, true)
+  assert.equal((await f.prepare()).roles['feature-refactoring'].spawnVerified, true)
   assert.deepEqual(f.runtime.query('parent').actualRoutes, {})
   assert.deepEqual(f.runtime.query('parent').writingRoutes, {})
-  assert.deepEqual((await f.call('pstack_preflight')).roles['feature-refactoring'].spawnObservation, observation)
+  assert.deepEqual((await f.prepare()).roles['feature-refactoring'].spawnObservation, observation)
   f.emit('session/disposed', f.parent)
-  assert.equal((await f.call('pstack_preflight')).roles['feature-refactoring'].spawnVerified, false)
+  assert.equal((await f.prepare()).roles['feature-refactoring'].spawnVerified, false)
 })
 
 test('parent-only coding and a read-only configured coder cannot pass; a real scoped write repairs the participation gate', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   f.parent.append('assistant/message', { message: { source: { provider: 'deepseek', model: 'flash' } } })
   const dispatch = f.hooks.get('tools/execute')[0]
   await dispatch({ agent: f.agent, name: 'bash' }, async () => {
@@ -270,7 +271,7 @@ test('parent-only coding and a read-only configured coder cannot pass; a real sc
   await dispatch({ agent: coder, name: 'bash' }, async () => ({ isError: false }))
   assert.equal((await f.call('pstack_closeout')).verdict, 'NOT_VERIFIED')
   // A review binding selected later must not replace the coding obligation.
-  await f.call('pstack_preflight', { binding: 'judgment-and-prose' })
+  await f.prepare({ binding: 'judgment-and-prose' })
   assert.match((await f.call('pstack_closeout')).message, /feature-refactoring/)
   await dispatch({ agent: coder, name: 'edit' }, async () => {
     await writeFile(join(f.cwd, 'source.js'), 'implementation by configured coder')
@@ -285,7 +286,7 @@ test('parent-only coding and a read-only configured coder cannot pass; a real sc
 
 test('unrelated writes, failed tools and overlapping mutators do not invent coding participation', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   f.parent.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
   const dispatch = f.hooks.get('tools/execute')[0]
   const outside = await mkdtemp(join(tmpdir(), 'pstack-unrelated-'))
@@ -314,7 +315,7 @@ test('unrelated writes, failed tools and overlapping mutators do not invent codi
 
 test('child lifecycle attributes a configured coder without any child tools/execute notification', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const child = f.session('event-only-coder', 'parent')
   f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'event-run' })
   child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
@@ -330,7 +331,7 @@ test('child lifecycle attributes a configured coder without any child tools/exec
 
 test('parent mutation during an event-only child run reports attribution unobserved, not nonparticipation', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const child = f.session('overlapped-coder', 'parent')
   f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'overlap-run' })
   child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
@@ -351,7 +352,7 @@ test('parent mutation during an event-only child run reports attribution unobser
 
 test('lifecycle fallback recovers a route learned after tool dispatch without double counting tool evidence', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   for (const lateRoute of [true, false]) {
     const child = f.session(`late-route-${lateRoute}`, 'parent')
     f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: child.id })
@@ -371,7 +372,7 @@ test('lifecycle evidence excludes unchanged, outside, failed, interrupted and co
   for (const mode of ['unchanged', 'outside', 'failed-tool', 'failed-turn', 'disposed', 'concurrent', 'unknown-route']) {
     await t.test(mode, async t => {
       const f = await fixture(t)
-      await f.call('pstack_preflight')
+      await f.prepare()
       const child = f.session('candidate', 'parent')
       f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: mode })
       if (mode !== 'unknown-route') child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
@@ -397,7 +398,7 @@ test('lifecycle evidence excludes unchanged, outside, failed, interrupted and co
 test('three event-only coders writing distinct files receive file-level evidence despite overlapping lifetimes', async t => {
   const f = await fixture(t)
   f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }] })
-  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  await f.prepare({ binding: 'feature-refactoring' })
   const children = ['implementation', 'edge-cases', 'cli'].map(name => {
     const child = f.session(name, 'parent')
     f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: name })
@@ -422,7 +423,7 @@ test('three event-only coders writing distinct files receive file-level evidence
 
 for (const conflict of ['same-file', 'opaque-shell', 'failed-write', 'unchanged-target']) test(`file attribution refuses ${conflict} evidence`, async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const a = f.session('a', 'parent'), b = f.session('b', 'parent')
   for (const child of [a, b]) {
     f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: child.id })
@@ -439,7 +440,7 @@ for (const conflict of ['same-file', 'opaque-shell', 'failed-write', 'unchanged-
 
 test('the same native file write observed by both tool hooks and Session events is credited once', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const child = f.session('dual-observer', 'parent')
   f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'dual' })
   child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
@@ -476,7 +477,7 @@ test('a staged change with identical worktree bytes moves the fingerprint', asyn
 
 test('child cwd outside the owner project cannot supply tool or lifecycle participation', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const outside = await mkdtemp(join(tmpdir(), 'pstack-child-cwd-'))
   t.after(() => rm(outside, { recursive: true, force: true }))
   const child = f.session('outside-coder', 'parent')
@@ -493,7 +494,7 @@ test('child cwd outside the owner project cannot supply tool or lifecycle partic
 
 test('provider refusals in child turn/end become a readable branch failure without any successful spawn claim', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const child = f.session('refused-reviewer', 'parent')
   f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'refused-run' })
   child.append('turn/end', { reason: { kind: 'error', error: { message: 'cyber_policy: This content was flagged for possible cybersecurity risk.' } } })
@@ -514,11 +515,11 @@ test('an authorized catalogue entry is still blocked when the adapter or native 
 
 test('a rejected configured route cannot be retried silently as inherit; fallback is explicit and retained', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  await f.prepare({ binding: 'feature-refactoring' })
   assert.equal((await f.before({ provider: 'openai', model: 'code' })).kind, 'deny')
   assert.equal((await f.before({})).kind, 'deny')
   f.emit('tools/result', { agent: f.agent, name: 'subagent', arguments: { provider: 'openai', model: 'code' } }, { isError: true })
-  await f.call('pstack_preflight', { fallbackReason: '本会话未授权编码路由，明确改由父模型处理，独立评审仍需执行。' })
+  await f.prepare({ fallbackReason: '本会话未授权编码路由，明确改由父模型处理，独立评审仍需执行。' })
   assert.equal((await f.before({})).kind, 'allow')
   const audit = f.runtime.query('parent')
   assert.ok(audit.issues.some(item => item.message.includes('委派调用失败')))
@@ -554,12 +555,12 @@ test('independent verification requires a structured PASS, not exit zero, and re
 
 test('closeout binds the reviewer, decision row and current bytes, and reports an explicit single-model degradation', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  await f.prepare({ binding: 'feature-refactoring' })
   assert.equal((await f.call('pstack_closeout')).verdict, 'NOT_VERIFIED')
   const review = await f.call('pstack_verify', { scope: 'Independently check source.js' })
   assert.equal(review.verdict, 'PASS')
   assert.equal((await f.call('pstack_closeout')).verdict, 'NOT_VERIFIED') // Unresolved route failure cannot disappear behind a passing review.
-  await f.call('pstack_preflight', { fallbackReason: '显式降级为父模型，配置的编码模型未参与。' })
+  await f.prepare({ fallbackReason: '显式降级为父模型，配置的编码模型未参与。' })
   f.parent.append('assistant/message', { message: { source: { provider: 'deepseek', model: 'flash' } } })
   const result = await f.call('pstack_closeout')
   assert.equal(result.verdict, 'VERIFIED_WITH_DEGRADATION')
@@ -573,7 +574,7 @@ test('closeout binds the reviewer, decision row and current bytes, and reports a
 
 test('a self-written review row or missing review artifact cannot satisfy the closeout gate', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { fallbackReason: 'Single model substitute' })
+  await f.prepare({ fallbackReason: 'Single model substitute' })
   const review = await f.call('pstack_verify', { scope: 'Check source.js' })
   const log = join(f.cwd, 'decisions.tsv')
   await writeFile(log, (await readFile(log, 'utf8')).replace(`reviewer=cli:codex verification=${review.id}`, 'author=self'))
@@ -582,7 +583,7 @@ test('a self-written review row or missing review artifact cannot satisfy the cl
 
 test('collaboration finish cannot mark an unreviewed configured verification gate completed', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight')
+  await f.prepare()
   const panel = registerCollaboration(f.ctx, { ...f.settings, runtime: f.runtime })
   await f.call('pstack_collaboration', { action: 'start', title: 'Runtime status' })
   for (let i = 0; i < 3; i++) {
@@ -621,7 +622,7 @@ test('reviewer subprocess cancellation is drained and does not become a passing 
 test('an allowed explicit coding route still cannot disappear into omitted parent arguments', async t => {
   const f = await fixture(t)
   f.parent.append('subagent/model-selection-policy', { allowedModels: [{ provider: 'openai', model: 'code' }, { provider: 'deepseek', model: 'flash' }] })
-  const result = await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  const result = await f.prepare({ binding: 'feature-refactoring' })
   assert.equal(result.resolved.route, 'openai/code')
   assert.equal((await f.before({})).kind, 'deny')
   assert.equal((await f.before({ provider: 'openai', model: 'code' })).kind, 'allow')
@@ -653,7 +654,7 @@ test('a genuinely unchanged read-only task does not run a paid code reviewer or 
 
 test('a missing or replaced independent report invalidates delivery even with a PASS decision row', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { fallbackReason: 'Declared fallback' })
+  await f.prepare({ fallbackReason: 'Declared fallback' })
   const result = await f.call('pstack_verify', { scope: 'Review current files' })
   await writeFile(join(f.cwd, result.evidence), JSON.stringify({ id: result.id, verdict: 'PASS', reviewer: 'author=self' }))
   assert.equal((await f.call('pstack_closeout')).verdict, 'NOT_VERIFIED')
@@ -663,7 +664,7 @@ test('a missing or replaced independent report invalidates delivery even with a 
 
 test('finishing a collaboration rechecks source after an earlier verified closeout', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { fallbackReason: 'Declared fallback' })
+  await f.prepare({ fallbackReason: 'Declared fallback' })
   await f.call('pstack_verify', { scope: 'Review current files' })
   assert.equal((await f.call('pstack_closeout')).verdict, 'VERIFIED_WITH_DEGRADATION')
   registerCollaboration(f.ctx, { ...f.settings, runtime: f.runtime })
@@ -751,7 +752,7 @@ test('native host policy and runtime tools reproduce the missing-policy rejectio
   session.append('user/message', admitted.messages.at(-1), { surfaceOp: 'append' })
   assert.match(session.deriveMessages().at(-1).content[0].text, /本会话模型编排受限/)
   const exec = { agent, callId: 'native-preflight', signal: new AbortController().signal }
-  const result = await tools.get('pstack_preflight').execute({ binding: 'feature-refactoring' }, exec)
+  const result = await runtime.prepare({ binding: 'feature-refactoring' }, exec)
   assert.equal(result.resolved.status, 'blocked')
   assert.ok(runtime.query(session.id).issues.length)
   assert.equal(session.snapshotEvents().some(event => event.type === 'subagent/model-selection-policy'), false)
@@ -795,10 +796,10 @@ test('a configured coder blocks direct parent file edits before execution but pe
   assert.equal(denied.kind, 'deny')
   assert.equal(denied.info.code, 'PSTACK_CODING_ROUTE_REQUIRED')
   assert.match(denied.reason, /openai\/code/)
-  assert.match(denied.reason, /workspace-write/)
+  assert.match(denied.reason, /pstack_implement/)
   assert.equal((await dispatch('read', {})).kind, 'allow')
   assert.equal((await dispatch('write', { file_path: join(f.cwd, f.settings.decisionLog) })).kind, 'allow')
-  await f.call('pstack_preflight', { binding: 'judgment-and-prose' })
+  await f.prepare({ binding: 'judgment-and-prose' })
   assert.equal((await dispatch('edit', { file_path: 'feature.mjs' })).kind, 'deny', 'review preflight cannot override the coding assignment')
   const child = f.session('coder', 'parent')
   assert.equal((await dispatch('write', { file_path: 'feature.mjs' }, { session: child })).kind, 'allow')
@@ -807,14 +808,14 @@ test('a configured coder blocks direct parent file edits before execution but pe
   f.settings.models['feature-refactoring'] = 'inherit'
   assert.equal((await dispatch('edit', {})).kind, 'allow')
   f.settings.models['feature-refactoring'] = 'openai/code'
-  await f.call('pstack_preflight', { binding: 'feature-refactoring', fallbackReason: 'Explicit test degradation after a failed coding route; keep it visible.' })
+  await f.prepare({ binding: 'feature-refactoring', fallbackReason: 'Explicit test degradation after a failed coding route; keep it visible.' })
   assert.equal((await dispatch('edit', {})).kind, 'allow')
   assert.match(f.runtime.query('parent').fallbackReason, /Explicit test degradation/)
 })
 
 test('execution indicators use observed routes and release completed or disposed workers', async t => {
   const f = await fixture(t)
-  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  await f.prepare({ binding: 'feature-refactoring' })
   assert.equal(f.runtime.execution('parent').coordinator, '')
   assert.deepEqual(f.runtime.execution('parent').participants, [], 'prepared GPT config is not an executing GPT worker')
   f.parent.append('request/context', { provider: 'deepseek', model: 'flash' })
@@ -846,21 +847,21 @@ test('preflight memoizes per task and invalidates settings, fallback and new tas
   const originalGet = f.ctx.get
   const llm = originalGet('llm')
   f.ctx.get = name => name === 'llm' ? { ...llm, resolveModelInfo: async (...args) => { calls++; return llm.resolveModelInfo(...args) } } : originalGet(name)
-  await f.call('pstack_preflight', { binding: 'pool:weak' })
+  await f.prepare({ binding: 'pool:weak' })
   const first = calls
   assert.ok(first > 0)
-  await f.call('pstack_preflight', { binding: 'judgment-and-prose' })
+  await f.prepare({ binding: 'judgment-and-prose' })
   assert.equal(calls, first)
   f.settings.verificationMaxCommands++
-  await f.call('pstack_preflight')
+  await f.prepare()
   assert.ok(calls > first)
   const second = calls
-  await f.call('pstack_preflight', { fallbackReason: 'Explicit fallback invalidates preflight' })
+  await f.prepare({ fallbackReason: 'Explicit fallback invalidates preflight' })
   assert.ok(calls > second)
   const third = calls
   const messages = [{ source: { kind: 'user' } }]
   await f.hooks.get('agent/pre-step')[0]({ agent: f.agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages }))
-  await f.call('pstack_preflight')
+  await f.prepare()
   assert.ok(calls > third)
 })
 
@@ -898,9 +899,9 @@ test('route health probes run concurrently and preserve ordered route errors', a
 
 test('a repeated preflight reports that it answered from the shared memo', async t => {
   const f = await fixture(t)
-  const first = await f.call('pstack_preflight', { binding: 'pool:weak' })
+  const first = await f.prepare({ binding: 'pool:weak' })
   assert.equal(first.memoized, undefined, 'a fresh probe is not marked as memoized')
-  const second = await f.call('pstack_preflight', { binding: 'pool:weak' })
+  const second = await f.prepare({ binding: 'pool:weak' })
   assert.equal(second.memoized, true)
   const { memoized, ...rest } = second
   assert.deepEqual(rest, first, 'memoization must not change the resolved route evidence')

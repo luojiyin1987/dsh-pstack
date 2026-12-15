@@ -90,7 +90,7 @@ The live `session/event` observer accepts only `user/message` with `source.kind=
 
 The authorizer collects every configured native route, strips effort suffixes and verifies metadata with `routeEfforts`. Empty results and excluded models produce visible issues. It checks for an existing policy both before and after asynchronous catalogue lookup, then synchronously appends the registered `subagent/model-selection-policy` event with `{ allowedModels: [{ provider, model }] }`. There is no client change or additional command/tool for consent.
 
-A post-commit observer is not awaited by the host. `agent/pre-step` and `pstack_preflight` therefore await the shared job before reading authorization. Disposed sessions and plugin unload prevent late writes. Existing policies remain unchanged; the runtime never interprets a second write as a successful expansion. Authorization is separate from backend support, credentials and observed execution.
+A post-commit observer is not awaited by the host. `agent/pre-step` and delegation therefore await the shared job before reading authorization. Disposed sessions and plugin unload prevent late writes. Existing policies remain unchanged; the runtime never interprets a second write as a successful expansion. Authorization is separate from backend support, credentials and observed execution.
 
 Preflight exposes `entryAuthorization`, repeats exclusion/failure issues in closeout and asks the main agent to state the factual entry outcome publicly. Provider discovery has no session identity and must not claim a session grant. Reloading the plugin does not retroactively authorize historical entries.
 
@@ -116,7 +116,7 @@ Panel and audit state are **memory-only**. Never append unknown custom `pstack/*
 
 ## Routing and participation evidence
 
-`pstack_preflight` resolves role/extra bindings and `pool:<tier>`, differentiating empty pools from nonempty blocked pools. Delegation guards refuse unauthorized explicit routes and concealed inherited retries. A public `fallbackReason` records deliberate degradation. Actual identities come from assistant message sources in the current task and registered child runs.
+Internal `runtime.prepare` resolves role/extra bindings and `pool:<tier>`, differentiating empty pools from nonempty blocked pools. Delegation guards refuse unauthorized explicit routes and concealed inherited retries. A public `fallbackReason` records deliberate degradation. Actual identities come from assistant message sources in the current task and registered child runs.
 
 The installed host requires `provider` and `model` together (and both for `reasoning_effort`). It freezes tool arguments before policy hooks; those hooks cannot fill a missing provider. Partial/empty selections are `usage` errors with a complete-invocation hint, including in the final result observer. Only complete routes undergo allowlist checks. Never synthesize `/model` and report it as an unauthorized route.
 
@@ -136,7 +136,7 @@ CLI verification timeout is configurable as verificationTimeoutSeconds, integer 
 
 The CLI uses JSON progress events. Evidence diagnostics retain duration/deadline, last activity, exit/signal/spawn code, output byte counts, allowlisted event/item types and coarse error-category hints. Raw model text, commands, tool output, headers and credentials are never retained in diagnostics. Categories are hints, not proof of a network/credential cause. Timeout/cancellation/nonzero exit/malformed report/source change still blocks verification, with no automatic paid retry. The offline native sandbox probe explicitly uses the installed sandbox subcommand's required built-in profile, while exec uses its workspace-write compatibility selector; the tests record that distinction rather than claiming a live model run.
 
-0.63.1 fixes the native tool output boundary: missing diagnostic terminal fields and a root writer's missing child runId are explicit null values. JSON.stringify silently omitted undefined in stored evidence, while the native lossless-JSON validator rejected the original in-memory tool result. Regression checks therefore compare actual values against their JSON round trips and disk diagnostics, and dispatch pstack_preflight, successful/failed pstack_verify and a root-write pstack_closeout through the installed ToolsService validator. The fixture reproduces INVALID_TOOL_OUTPUT before the fix without a paid model request.
+0.63.1 fixes the native tool output boundary: missing diagnostic terminal fields and a root writer's missing child runId are explicit null values. JSON.stringify silently omitted undefined in stored evidence, while the native lossless-JSON validator rejected the original in-memory tool result. Regression checks therefore compare actual values against their JSON round trips and disk diagnostics, and dispatch successful/failed pstack_verify and a root-write pstack_closeout through the installed ToolsService validator. The fixture reproduces INVALID_TOOL_OUTPUT before the fix without a paid model request.
 
 
 ## Settings health endpoint
@@ -159,7 +159,7 @@ The task-scope test covers task end, ordinary follow-ups, alias re-entry, pendin
 
 ## Unified delegation and settings protection (0.61.0)
 
-`lib/delegation.mjs` exposes `pstack_subagent`. It calls the same `runtime.prepare` as manual preflight, then calls `ToolsService.execute` for the bundled native `pstack_delegate` instance. No direct subagent-service start or writable fallback bypasses host authorization, approvals, native argument checks, cancellation or participant guards. It forwards native deferred context and retains actual errors. Only the inner native call consumes a discussion seat. Briefs include the packaged worker path and resolved binding without copying the entire parent history.
+`lib/delegation.mjs` exposes `pstack_subagent` for research and `pstack_implement` for coding. Each calls `runtime.prepare` internally, then calls `ToolsService.execute` for the bundled native `pstack_delegate` instance. No direct subagent-service start or writable fallback bypasses host authorization, approvals, native argument checks, cancellation or participant guards. It forwards native deferred context and retains actual errors. Only the inner native call consumes a discussion seat. Briefs include the packaged worker path and resolved binding without copying the entire parent history.
 
 Default research uses the independently composed `pstack-readonly` preset, a native tool registry, read-only file tools and the host sandbox/mode event. `lib/research-policy.mjs` refuses file mutations, wider sandbox requests and nested delegation. Research fails if sandbox policy is missing. Implementation access retains the parent's normal native preset/permissions; the option grants no extra permission. On registries that do not expose the native delegate as a directly callable entry, the wrapper reports unavailable rather than bypassing registry restrictions.
 

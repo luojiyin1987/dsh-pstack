@@ -35,9 +35,9 @@ Read a playbook before working its steps. Read a skill body before routing to it
 
 1. Restate the goal and the smallest change that meets it, in two sentences. Then work.
    Read the runtime session preflight before choosing workers. Global catalogue
-   availability is not session authorization. If `pstack_preflight` is available,
-   resolve the intended role key or `pool:<tier>` before delegation. Use its
-   eligible route and effort; distinguish an intentionally empty pool from a
+   availability is not session authorization. Pass the intended role key or
+   `pool:<tier>` as `binding` to `pstack_implement` for coding or `pstack_subagent`
+   for read-only work. Both check routes internally. Distinguish an empty pool from a
    nonempty pool whose entries are blocked. Never drop provider/model after a
    rejection to hide inherited execution. A deliberate single-model substitute
    needs a public reason recorded with `fallbackReason`; it never grants access.
@@ -153,15 +153,24 @@ Delegate the work, own the result. You review every diff and write the summary.
 - **The settings live in this conversation, not in the file.** A child that opens `<resourceBase>/SKILL.md` on disk gets the packaged text with no Active settings appended - no roles, no pools, no decision log, no verification bar. Paste the part of it the child needs into the brief; never tell a child to go read the settings out of the skill.
 - **When `team_task_create` exists, register the slice before spawning.** Create the task, give the child a `name`, then `team_task_update` to reassign it to that name. Call `team_task_list` before waiting: an unowned pending task is one nobody will ever run, so reassign it or delete it instead of waiting on it. No team tools in this build means skip all of this and delegate directly.
 - Workers report `PASS`, `ISSUES`, or `BLOCKED` with evidence. A worker that can prove a defect lists every defect it can prove, not the first.
-- Resolve delegation using the shared [routing policy](references/models.md). Pass the preflight invocation unchanged; omit selection fields only for a deliberate inherited result.
+- Follow the shared [routing policy](references/models.md). The delegation tools apply provider, model and effort automatically.
 
 ## Multi-session tasks
 
-Enable multi-session task mode in the composer pstack status menu for the coordinator session. It requires the DSH worktree bundle (`@deepseek-ai/dsh-experimental-tool-worktree`) installed and enabled, followed by a DSH restart.
+The root coordinator schedules separate /pstack sessions in one shared workspace. Each session can run its own multi-agent discussions and implementation. Only the root can schedule sessions. No worktree service or per-worker Git branch is required.
 
-Use `pstack_task_create`, `pstack_task_list`, `pstack_task_get`, `pstack_task_wait` and `pstack_task_cancel` to split independent work. Each task gets its own Session, Git worktree and branch. Only the active root coordinator may manage tasks; task workers may use `pstack_subagent` but may not create more tasks. Workers commit implementation on their branches and never push or auto-merge. Review those commits and integrate them explicitly from the coordinator. `taskConcurrency` controls simultaneous tasks (1–8, default 4); each coordinator tree holds at most 32 tasks.
-
-Read the `tasks` array from list and untargeted wait. A targeted wait returns one task. Keep observing until workers settle. Each worker must run `pstack_closeout` and start its final report with a standalone `PASS`, `ISSUES` or `BLOCKED`. Only a verified closeout followed by `PASS` counts as delivery. Report failed tasks and any degraded verification to the operator. Never claim completion while work remains queued, starting, running or waiting for input.
+- Before dispatch, the main agent identifies contention from the requested work, project configuration and available inventory. If concurrent use can change another task's result, overwrite state or exceed capacity, treat the affected operation as exclusive. Share reads and prefer isolated copies or namespaces when possible. Briefly state what conflicts, the actual capacity and which steps need it. If uncertain, serialize affected operations under one shared logical ID until confirmed. Never invent extra capacity.
+- Declare only required resources on `pstack_task_create` using `resourcePools`. Each pool has a `name` and interchangeable `candidates`. Use the same stable non-secret IDs across sessions even for different roles. For two license seats and one shared environment, use `[{"name":"license","candidates":["license:1","license:2"]},{"name":"deploy","candidates":["env:staging"]}]`. Optionally list exact dedicated `guardTools` per pool. Keep general tools available for preparation.
+- Workers prepare independently and call `pstack_resource` with `action=acquire` and the `pools` needed together only at the contested step. Use only granted IDs. Stop operations and `release` with the returned `leaseId` immediately, including on failure. No background use after release. Do independent work on `busy` and retry. Do not delegate access to another agent. The coordinator monitors `pstack_task_status`, routes its own competing operations through a worker and reschedules new conflicts before access. Resource history alone cannot prove success.
+- Use `pstack_task_create` with a title, prompt and disjoint relative `writeScopes`. Overlapping modules and requests without scopes run serially. The coordinator owns integration and Git operations. Workers must not stage, commit, reset, switch branches or push. File tools enforce module paths. Shell commands share host permissions, so keep them scoped.
+- Use `pstack_implement` with an explicit coding binding for writes. Use `pstack_subagent` for research. A passive panel shows overlapping delegates. Open `pstack_collaboration` explicitly for stage limits, authored summaries and human selection.
+- `pstack_task_status` returns a compact `tasks` array or one task when given `taskId`. It returns immediately by default. Set `timeoutSeconds` up to 120 to wait. Use `pstack_task_output` with `taskId`, `offset` and `limit` for public text pages. To stop work and retain existing edits use `pstack_task_control` with `taskId` and `action: "cancel"`.
+- Read the scheduler's `pstack_task_status` with `resourceAudit: true` for timings and pool totals. Use `nextOffset` as `offset` for the next page. Never reconstruct queue times from chat timestamps. Each worker's review compares module files against its dispatch snapshot. Check the recorded write hashes before crediting an agent.
+- Inspect a failed attempt via `pstack_task_status` and `pstack_task_output`. Address the cause before retrying. Allow at most two retries per chain. If the blocker persists, report it with evidence.
+- Retry failures using `pstack_task_control` with `action: "retry"` and the failed `taskId`. This preserves history. Only a verified replacement clears that failure. Creating a task with the same title does not replace it.
+- Workers keep separate logs under `.pstack/task-sessions/`. Finish tests and update todos before running `pstack_verify` when configured. Call `pstack_closeout` last and put `PASS`, `ISSUES` or `BLOCKED` alone on the first line of the final report. Only `VERIFIED` or `VERIFIED_WITH_DEGRADATION` followed by `PASS` counts as delivery. The coordinator verifies the integrated result after workers finish.
+- Before final delivery, settle workers and test integration. On `ISSUES`, reproduce and fix confirmed defects with `pstack_implement`, retest, then rerun `pstack_verify`. On `BLOCKED`, resolve the blocker before rerunning. Limit recovery to two rounds. Update `todo_write` for proven work before `pstack_closeout` and leave unresolved work pending. Keep the final chat reply out of the plan.
+- `taskConcurrency` sets the session limit from 1 to 8, default 4. Each session has a separate `discussionAgents` limit. A coordinator stores up to 32 attempts. Worker turn completion wakes the queue. Track outstanding work until settled.
 
 ## Show the collaboration
 

@@ -999,6 +999,22 @@ if (card !== undefined) {
   enteredReload.unmount()
 }
 
+{
+  const host = { collaboration: { id: 'tasks-one', title: '模块协作', workspace: true, status: 'running', selected: [],
+    resourceMetrics: [{ name: 'license', capacity: 2, held: 2, waiting: 1, peak: 2, utilization: 75 }],
+    agents: [{ id: 'one', name: 'api', status: 'running', label: '等待资源 license · 4.2s', activity: [] }] } }
+  const instance = loadClient({ host })
+  const panel = instance.seats.pstack_collaboration
+  const props = { sessionId: 'scheduler', callId: 'tasks-one', phase: 'result', block: { call: { argsRaw: '{}' } } }
+  instance.render(panel, props)
+  await instance.settle()
+  const text = JSON.stringify(instance.render(panel, props))
+  for (const label of ['资源调度', '占用 2/2', '等待 1', '峰值 2', '利用率 75%', '等待资源 license · 4.2s']) {
+    if (!text.includes(label)) failures.push(`workspace resource panel omitted ${label}`)
+  }
+  instance.unmount()
+}
+
 // Use the actual ToolCallOwnerProps shape, including settled call.argsRaw.
 {
   const host = { collaboration: { id: 'round-1', title: '接口方案评审', status: 'running', selected: [], summary: '', selectionReason: '',

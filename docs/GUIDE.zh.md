@@ -96,23 +96,48 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 ## 统一委派与只读研究
 
-优先使用 `pstack_subagent`，传入角色或模型池 `binding`、任务说明 `description`、独立完整的 `prompt`，可选 `name`、合格的 `route` 和公开的 `fallbackReason`。工具内部复用预检，再通过 DSH 原生管线启动子代理，无需先重复调用一次预检。
+只读研究与评审用 `pstack_subagent`，编码用 `pstack_implement`。两者都需要角色或模型池 `binding`、任务说明 `description` 和完整的 `prompt`，可选 `name`、合格的 `route` 和公开的 `fallbackReason`。工具会自动预检，再通过 DSH 原生管线启动子代理。
 
-默认 `access=read-only`，使用独立研究预设，允许读取，拒绝写入、沙箱提权与继续委派。实施任务须显式设置 `access=workspace-write`，沿用父代理原生预设和权限，不会扩大权限。宿主模型授权、审批、人数限制与实际执行审计继续生效。缺失原生入口或只读预设时明确报错，不启动可写替代。手动原生委派/降级诊断仍可使用下面的预检步骤。
+只读研究预设拒绝写入、沙箱提权与继续委派。编码任务沿用父代理的权限。宿主模型授权、审批、人数限制与执行审计继续生效。缺失原生入口或只读预设时直接报错。
 
 ## 多会话任务模式
 
-在已进入 `/pstack` 的根会话中，打开输入框旁的 pstack 状态菜单，启用“多会话任务模式”。开关默认关闭，按协调会话保存。使用前须安装并启用 DSH worktree bundle（`@deepseek-ai/dsh-experimental-tool-worktree`），然后重启 DSH；同时需要本地 Git 工作区和 DSH 会话控制器。
+在父会话进入 `/pstack`，打开输入框旁的状态菜单，启用“多会话任务模式”。父会话调度多个独立的 Session ID。所有会话共享一个工作目录，每个子会话可以独立运行 `/pstack`、讨论、编码和评审。只有父会话可以调度会话。无需安装 worktree 服务。
 
-每项任务使用独立 Session、Git worktree 和分支。只有协调会话负责管理任务；任务工作会话可通过 `pstack_subagent` 继续分工，但不能再创建多会话任务。工作会话在各自分支提交实施结果，保留分支和 worktree 供协调者审查，不推送、不自动合并。
+1. 调用 `pstack_task_create`，传入标题、任务说明和相对路径 `writeScopes`。路径重叠或未指定范围时串行执行。原生文件工具检查模块路径，Shell 沿用宿主权限。子会话应避免暂存、提交、切换分支、回滚或推送。父会话负责整体验证和 Git 操作。
+2. 工作会话通过 `pstack_implement` 指定编码角色，通过 `pstack_subagent` 开展只读研究。并行子代理自动分栏。需要人数限制、正式汇总或人工选择时显式使用 `pstack_collaboration`。
+3. `pstack_task_status` 默认立即返回 `tasks` 列表，传入 `taskId` 可查询单项。设置 `timeoutSeconds` 可等待最多 120 秒。用 `pstack_task_output` 按 `taskId`、`offset`、`limit` 分页读取公开文本。用 `pstack_task_control` 传入 `taskId` 和 `action: "cancel"` 取消执行，保留已有修改。
+4. 失败后用 `pstack_task_control` 传入原 `taskId` 和 `action: "retry"`。保留历史，重试交付通过后解除对应阻塞。另建同名任务不会替代原任务。
+5. 子会话使用 `.pstack/task-sessions/` 下的独立审计日志。测试并更新待办后，按配置运行 `pstack_verify`。最后调用 `pstack_closeout`，最终报告首行单独写 `PASS`、`ISSUES` 或 `BLOCKED`。只有 `VERIFIED` 或 `VERIFIED_WITH_DEGRADATION` 配合 `PASS` 才算交付。
 
-1. 将独立改动拆成明确的任务说明，用 `pstack_task_create` 传入标题、提示词，可选相对路径 `writeScopes` 和本地 Git `base` 版本（默认 `HEAD`）。
-2. 用 `pstack_task_list`、`pstack_task_get` 查看状态、分支信息和错误；用 `pstack_task_wait` 等待进展，单次最长 120 秒。
-3. 用 `pstack_task_cancel` 取消排队或执行中的任务；审查各任务提交、运行集成检查，再明确整合选定分支。
+设置中“并行工作会话上限”可选 1–8，默认 4。“每阶段人数上限”单独控制各会话的讨论人数。每个父会话最多保存 32 次任务尝试。工作会话结束时自动检查队列。
 
-列表和未指定 `taskId` 的等待操作返回含 `tasks` 数组的对象。指定 `taskId` 时等待操作直接返回单个任务。工作会话必须在当前轮调用 `pstack_closeout`，并在最终报告首行单独写 `PASS`、`ISSUES` 或 `BLOCKED`。只有 `VERIFIED` 或 `VERIFIED_WITH_DEGRADATION` 配合 `PASS` 才算交付。排队、启动、执行、等待输入以及本轮失败的任务都会阻止协调会话通过收尾。
+子会话启动前记录模块文件哈希。独立评审对比派发时和评审时的文件状态，只有连续匹配的写入记录才能证明归属。评审凭据中的 `assignmentEvidence` 指向 `.pstack/verification/<id>.scope.json`，可核查改动和调度记录。父会话仍需验证整体集成。
 
-`taskConcurrency` 控制同时执行的任务数，范围 1–8、默认 4；超出的任务排队，每个协调会话的任务树最多容纳 32 项。list/get/wait 调用会刷新状态，并在空位出现时启动排队任务。取消保留分支信息。执行失败会记录在任务中；启用模式时缺少前置服务会返回 HTTP 503 和简明原因。缺少 worktree 服务时会指出 bundle 名称，并提示安装或启用后重启 DSH。非活跃协调会话、任务工作会话和子代理调用任务工具会收到权限检查错误；工具即使已注册，执行时仍检查这些条件。
+失败时先检查 `pstack_task_status` 和 `pstack_task_output`，排除阻塞后沿原任务链重试，最多两次。集成评审发现问题时，先复现并修复，再复测和重新评审。收尾前用 `todo_write` 更新已证实的完成项，保留未完成项。最终聊天答复无需列入待办。
+
+### 独占资源轮换
+
+主 Agent 派工前根据项目配置、任务步骤和实际资源数量判断并行操作是否会互相干扰。普通读取和能隔离的工作可以并行。共享状态写入、不可同时使用的环境或有并发上限的服务需要协调。容量不明时先把冲突步骤串行处理。
+
+例如三个会话都要使用两个许可证席位中的一个，还要轮流部署到同一个预发布环境。主 Agent 在相关 `pstack_task_create` 请求中加入以下字段，所有会话用同一套标识，避免把账号密码或密钥放进标识。
+
+```json
+{
+  "resourcePools": [
+    {"name": "license", "candidates": ["license:1", "license:2"]},
+    {"name": "deploy", "candidates": ["env:staging"], "guardTools": ["deploy_staging"]}
+  ]
+}
+```
+
+子会话准备好后用 `pstack_resource` 提交 `{"action":"acquire","pools":["license"]}`，只使用返回的席位。用完立即停止相关操作，调用 `{"action":"release","leaseId":"返回的编号"}`。部署时再单独申请 `deploy`。若某一步同时需要两种资源，可一次申请两个池，调度器会等全部可用后一起分配。等待默认 90 秒，最多 120 秒。收到 `busy` 表示本次未分配，再次申请会重新排队。
+
+同一个父会话按申请顺序分配当前可满足的请求。父会话通过 `pstack_task_status` 和多会话面板查看排队、占用及释放状态。每个声明的池都需要至少一次申请和释放记录，实际工作结果仍需独立验证。已确认停止的会话会归还资源，状态不明时保留占用。
+
+父会话用 `pstack_task_status` 传入 `{"resourceAudit":true}` 查询本组资源统计及每页最多 32 次申请。用返回的 `nextOffset` 作为下一页的 `offset`。指定 `taskId` 可只看该任务的申请。面板利用率按累计占用时长除以容量和统计时长的乘积计算，从首次申请算到最后一次结算，仍有申请时算到当前。联合申请的等待时间在各参与池分别统计，冲突只计首次分配时缺少可用单元的池。重启后排队请求记为中断，不估算离线等待时长。
+
+`guardTools` 可选，列出该会话中依赖资源的专用工具名。插件会拦截未持有相应资源的调用。通用 Shell、外部进程或其他父会话无法通过这套机制全面隔离。运行中发现遗漏的冲突时，先停止有关操作，交回主 Agent 重新安排。
 
 ## 并行展示与交付
 
@@ -132,9 +157,9 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 并行编码优先使用原生文件写入/编辑工具。收尾的 `writingEvidence` 会记录可归因的 Agent、模型、文件路径和前后哈希；写不同文件可以并行。写同一文件冲突、失败写入或无法识别目标的并发 Shell 写入仍保持归因未验证。
 
-委派前调用 `pstack_preflight`，用角色键或 `pool:strong` 等绑定解析当前可用路由。委派失败不能省略模型参数来冒充配置模型参与；替代方案须记录公开的 `fallbackReason`。
+委派时用角色键或 `pool:strong` 等绑定解析当前可用路由。委派失败后，替代方案须记录公开的 `fallbackReason`。
 
-把预检返回的 `resolved.invocation` 完整传给原生 `subagent`：显式 `provider` 与 `model` 必须同时提供；`reasoning_effort` 也依赖这两个字段。选池中的另一条路由时，传入相同的 `binding` 和合格的 `route`；失败后的替代还须记录 `fallbackReason`。继承不能隐藏失败，统一规则见[路由说明](../assets/references/models.md)。
+插件自动传递模型、厂商和推理强度。选池中的另一条路由时，传入相同的 `binding` 和合格的 `route`，详见[路由说明](../assets/references/models.md)。
 
 角色配置不会自动启动子代理。编码任务需要将实施工作交给对应编码角色，并明确允许修改指定文件；只读评审不能算作完成编码。`spawnVerified` 仅表示本会话在插件本次运行期间见过该路由的真实子代理输出，附有首次观测时间，不代表当前任务已经实施。收尾另外检查当前任务的实际写入证据；证据缺失时保持 `NOT_VERIFIED`，需要补派工或公开说明 `fallbackReason`。同文件冲突或不透明 Shell 写入等无法可靠归属的情况也应说明限制。
 
@@ -150,7 +175,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 输入框旁的 pstack 标识显示协调模型及当前执行子代理的模型名称标识（GPT、DS 等本地文字图标，并非官方品牌图案）；并行代理分别显示，讨论列也显示模型标识。只有宿主实际请求或输出事件确认后才显示模型，尚未启动显示“等待模型信息”，结束或退出后移除。独立 CLI 验证显示 CLI 标识，不推断它内部使用的模型。
 
-角色配置不会直接切换会话模型。编码角色与当前会话模型不同时，主 Agent 负责协调，通过 `pstack_subagent`、对应 `binding` 和 `access=workspace-write` 委派实施；直接调用原生文件写工具会被提前拒绝。决策日志写入不受此限制。跟随会话、模型一致或明确记录了 `fallbackReason` 时允许主 Agent 实施。Shell/间接写入继续执行原有取证和收尾审计，该检查不等同于沙箱隔离。
+角色配置不会直接切换会话模型。编码角色与当前会话模型不同时，主 Agent 负责协调，通过 `pstack_implement` 和对应的 `binding` 委派实施；直接调用原生文件写工具会被提前拒绝。决策日志写入不受此限制。跟随会话、模型一致或明确记录了 `fallbackReason` 时允许主 Agent 实施。Shell/间接写入继续执行原有取证和收尾审计，该检查不等同于沙箱隔离。
 
 执行中的动态头像支持悬停预览：鼠标在小图标区域连续停留 5 秒，显示约 200px 的完整原图悬浮动画（使用单独保留的原始 GIF，不放大圆形缩略图）；移出小图标立即关闭，再次进入重新计时。空闲头像不触发；任务结束、退出 pstack、切换会话或页面滚动时会清理预览。
 

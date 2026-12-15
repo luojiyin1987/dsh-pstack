@@ -19,7 +19,7 @@ Open a todolist with `todo_write` with one entry per phase before launching anyt
 
 1. State the done predicate and the artifact or report the swarm must return.
 2. Choose the shape. Partition into slices, race N workers on identical briefs, or mix both. For a race or mixed shape, declare `first pass`, `rank all`, or `best-of` before spawning.
-3. Resolve the weak pool (`[weak]`) using the shared [routing policy](../../references/models.md). Use the parent's preflight `resolved.invocation`, including the provider/model pair and configured effort. For a model race, resolve and name each arm's eligible route up front. Route failures and substitutions follow that policy; a blocked nonempty pool does not inherit silently.
+3. Resolve the weak pool (`[weak]`) using the shared [routing policy](../../references/models.md). Pass `binding: "pool:weak"` to the delegation tool. It applies the configured effort. For a model race, resolve and name each arm's eligible route up front. Route failures and substitutions follow that policy; a blocked nonempty pool does not inherit silently.
 4. Give each worker its own writable output when it writes, preferably a git worktree. When workers verify or measure commits, each brief names the exact SHAs. A measurement brief also names the method (sample count, what one sample is, order). The worker records both in its result.
 
 ## Phase B: Fan out

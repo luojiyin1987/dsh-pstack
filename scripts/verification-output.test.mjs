@@ -1,6 +1,8 @@
+import { registerDelegation } from '../lib/delegation.mjs'
+import { registerCollaboration } from '../lib/collaboration.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, mkdir, writeFile, chmod, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, writeFile, chmod, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -42,10 +44,8 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.ok(before.project.decisionLog.command.includes(original))
   session.append('workspace-root/change', { cwd })
   assert.equal(session.header.cwd, original)
-  const preflight = await tools.execute({ agent, signal: new AbortController().signal,
-    calls: [{ type: 'tool-call', id: 'preflight-output', name: 'pstack_preflight', arguments: '{}' }] })
-  assert.equal(preflight.results[0].result.isError, false, JSON.stringify(preflight.results[0].result))
-  assert.ok(preflight.results[0].result.value.project.decisionLog.command.includes(cwd))
+  const preflight = await runtime.prepare({}, { agent, signal: new AbortController().signal })
+  assert.ok(preflight.project.decisionLog.command.includes(cwd))
   session.append('assistant/message', { turn: 1, step: 1, stream: [], message: { id: 'root-author', role: 'assistant', source: agent.options, content: [{ type: 'text', text: 'Write one scoped file' }] } }, { surfaceOp: 'append' })
   const path = join(cwd, 'root-created.mjs')
   session.append('tool/call', { turn: 1, step: 1, callId: 'root-write', name: 'write', arguments: JSON.stringify({ file_path: 'root-created.mjs' }) })
@@ -77,21 +77,27 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   const child = sessions.prepare(new ArraySessionData({ header: { ...buildSessionHeader('worker'), cwd },
     events: [], inheritedEventCount: 0 }, data), { mode: 'create' })
   sessions.enter(child); sessions.announce(child)
+  const { createScope } = await host('dsh-scope')
+  const worker = { ...agent, session: child, sessionId: child.id, id: child.id }
+  const workerScope = createScope(ctx, worker)
+  worker.ctx = workerScope.ctx
+  t.after(() => workerScope.dispose())
   let running = true
   ctx.provide('sessionController', {
     create: async () => ({ sessionId: child.id }),
-    resolveAgent: async id => ({ agent: id === child.id ? { session: child } : agent }),
+    resolveAgent: async id => ({ agent: id === child.id ? worker : agent }),
     state: async ({ sessionId }) => ({ running: running && sessionId === child.id, queue: [], pendingInput: [] }),
     wait() {}, cancel() {}, prompt: async () => ({ accepted: true }),
   })
-  ctx.provide('worktrees', { async create() {
-    const path = join(cwd, 'worker')
-    await mkdir(path)
-    child.append('workspace-root/change', { cwd: path })
-    return { path, branch: 'worker', baseCommit: 'a'.repeat(40) }
-  } })
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
+  registerDelegation(ctx, runtime)
+  registerCollaboration(ctx, { ...settings, runtime })
+  const names = owner => tools.getAll(owner).map(tool => tool.name).sort()
+  const common = ['pstack_closeout', 'pstack_collaboration', 'pstack_implement', 'pstack_subagent', 'pstack_verify']
+  assert.deepEqual(names(worker), [], 'ordinary session')
+  assert.deepEqual(names(agent), common)
   await tasks.setEnabled(session.id, true)
+  assert.deepEqual(names(agent), [...common, 'pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control'].sort())
   let sequence = 0
   const run = async (name, args) => {
     const batch = await tools.execute({ agent, signal: new AbortController().signal,
@@ -100,22 +106,60 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     assert.equal(result.isError, false, JSON.stringify(result))
     return result.value
   }
-  assert.deepEqual(await run('list', {}), { tasks: [] })
-  assert.deepEqual(await run('wait', { timeoutSeconds: 0 }), { tasks: [] })
-  const created = await run('create', { title: 'Native', prompt: 'Test the native validator' })
+  assert.deepEqual(await run('status', {}), { tasks: [] })
+  assert.deepEqual(await run('status', { timeoutSeconds: 0 }), { tasks: [] })
+  const created = await run('create', { title: 'Native', writeScopes: ['worker-file'], prompt: 'Test the native validator',
+    resourcePools: [{ name: 'environment', candidates: ['env:demo'], guardTools: ['deploy_demo'] }] })
   assert.equal(created.status, 'running', JSON.stringify(created))
-  for (const name of ['list', 'wait']) {
-    const value = await run(name, name === 'wait' ? { timeoutSeconds: 0 } : {})
+  for (const timeoutSeconds of [0, 0.01]) {
+    const value = await run('status', { timeoutSeconds })
     assert.deepEqual(value.tasks.map(task => task.id), [created.id])
   }
-  assert.equal((await run('wait', { timeoutSeconds: 0, taskId: created.id })).id, created.id)
+  assert.equal((await run('status', { timeoutSeconds: 0, taskId: created.id })).id, created.id)
 
-  const worker = { ...agent, session: child, sessionId: child.id, id: child.id }
   child.append('turn/start', { turn: 1 })
-  await writeFile(join(created.worktreePath, 'mode'), 'pass')
+  assert.deepEqual(names(worker), [...common, 'pstack_resource'].sort())
+  const use = async args => {
+    const batch = await tools.execute({ agent: worker, signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: `resource-${++sequence}`, name: 'pstack_resource', arguments: JSON.stringify(args) }] })
+    const result = batch.results[0].result
+    assert.equal(result.isError, false, JSON.stringify(result))
+    return result.value
+  }
+  let invocations = 0
+  const removeDemo = tools.register({ name: 'deploy_demo', description: 'Offline fixture, counts calls only',
+    parameters: { type: 'object', properties: {} },
+    output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+    async execute() { invocations++; return 'ok' } })
+  const deploy = async () => (await tools.execute({ agent: worker, signal: new AbortController().signal,
+    calls: [{ type: 'tool-call', id: `demo-${++sequence}`, name: 'deploy_demo', arguments: '{}' }] })).results[0].result
+  assert.equal((await deploy()).error.info.code, 'PSTACK_RESOURCE_REQUIRED')
+  const granted = await use({ action: 'acquire', pools: ['environment'] })
+  assert.equal(granted.resources[0].id, 'env:demo')
+  assert.equal((await deploy()).isError, false)
+  assert.equal((await run('status', { taskId: created.id })).resource.state, 'held')
+  assert.equal((await use({ action: 'release', leaseId: granted.leaseId })).status, 'released')
+  assert.equal((await deploy()).error.info.code, 'PSTACK_RESOURCE_REQUIRED')
+  assert.equal(invocations, 1)
+  removeDemo()
+  await writeFile(join(cwd, 'mode'), 'pass')
+  await writeFile(join(cwd, 'worker-file'), 'fixture')
+  const audit = await run('status', { taskId: created.id, resourceAudit: true })
+  assert.equal(audit.requests[0].state, 'released')
   const review = await tools.execute({ agent: worker, signal: new AbortController().signal,
     calls: [{ type: 'tool-call', id: 'review-worker', name: 'pstack_verify', arguments: '{"scope":"Worker files"}' }] })
   assert.equal(review.results[0].result.value.verdict, 'PASS')
+  const record = JSON.parse(await readFile(join(cwd, review.results[0].result.value.assignmentEvidence), 'utf8'))
+  assert.deepEqual(record.changes.map(row => row.path), ['worker-file'])
+  assert.equal(record.resources[0].requests[0].leaseId, granted.leaseId)
+  const proofPath = join(cwd, review.results[0].result.value.assignmentEvidence)
+  const originalProof = await readFile(proofPath)
+  await writeFile(proofPath, '{}')
+  const tampered = await runtime.closeout(worker, 'code')
+  assert.equal(tampered.verdict, 'NOT_VERIFIED')
+  assert.equal(tampered.verificationCurrent, false)
+  assert.ok(tampered.nextActions.some(action => action.includes('pstack_verify')))
+  await writeFile(proofPath, originalProof)
   const call = { type: 'tool-call', id: 'audit-worker', name: 'pstack_closeout', arguments: '{"kind":"code"}' }
   child.append('tool/call', { turn: 1, step: 1, callId: call.id, name: call.name, arguments: call.arguments })
   const receipt = (await tools.execute({ agent: worker, signal: new AbortController().signal, calls: [call] })).results[0].result
@@ -127,7 +171,17 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     source: agent.options, content: [{ type: 'text', text: 'PASS' }] } }, { surfaceOp: 'append' })
   child.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   running = false
-  const delivered = await run('get', { taskId: created.id })
+  const delivered = await run('status', { taskId: created.id })
   assert.equal(delivered.status, 'completed', JSON.stringify(delivered))
   assert.equal(delivered.verdict, 'VERIFIED')
+  assert.equal(child.header.cwd, cwd)
+  assert.equal(tasks.isWorker(child.id), true)
+  assert.equal(tasks.visible({ session: child }), false)
+  assert.ok(!tools.get('pstack_task_create', worker))
+  assert.ok(tools.get('pstack_task_create', agent))
+  assert.deepEqual(names(worker), common, 'worker has its own /pstack but cannot schedule sessions')
+  session.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
+  assert.deepEqual(names(agent), [])
+  assert.deepEqual(names(worker), common)
+  assert.ok((await readFile(join(cwd, created.auditLog), 'utf8')).includes(receipt.value.verificationId))
 })

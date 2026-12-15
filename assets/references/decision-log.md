@@ -26,7 +26,7 @@ Write a row at decision points only: a fork chosen, a unit completed with its ve
 - The log is checked, not trusted: `node scripts/check-decisions.mjs` enforces the header, six single-line cells, an ISO8601 instant with an offset, a resolving pointer, and a result word.
 - Rows written before the frozen baseline in `.decisions-baseline` keep their original wording. Every later row gets the full audit. Do not rewrite an old row to satisfy a new rule; the baseline protects those bytes and the checker fails when they move.
 - Prefer evidence produced by a committed script over a hand-made one-off.
-- Before promising a check, run `pstack_preflight` when available. It reports a
+- Before promising a check, read the automatic session preflight. It reports a
   working Node executable and the exact checker command; Desktop's `node` PATH
   wrapper may not work outside the host. Use the host-provided executable with
   `ELECTRON_RUN_AS_NODE=1` when required, never an empty wrapper variable.

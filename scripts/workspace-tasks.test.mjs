@@ -34,20 +34,15 @@ async function fixture(t, options = {}) {
     workingDirectory: { get: session => roots.get(session) ?? session.header.cwd },
     sessionController: controller,
     sessions: { get: id => agents.get(id)?.session, flush: async () => {} },
-    tools: { register(definition) { definitions.set(definition.name, { definition, argumentCount: arguments.length }) } },
-    worktrees: { async create(agent, request) {
-      calls.push(['worktree', agent.session.id, request]); if (options.fail === 'worktree') throw new Error('worktree failed')
-      const path = join(cwd, agent.session.id); await mkdir(path)
-      roots.set(agent.session, path)
-      return { path, branch: request.name, baseCommit: 'a'.repeat(40), repositoryRoot: cwd }
-    } },
+    tools: { register(definition, options) { definitions.set(definition.name, { definition, options, argumentCount: arguments.length }) } },
   }
   const deferredServices = {}
   for (const name of options.deferServices ?? []) {
     deferredServices[name] = services[name]
     delete services[name]
   }
-  const ctx = { get: name => services[name], effect() {} }
+  const hooks = new Map()
+  const ctx = { get: name => services[name], effect() {}, on: (key, fn) => hooks.set(key, fn), hooks }
   const runtime = { enabled: true, isActive: session => session.active, execution: () => ({ participants: [] }) }
   const settings = normalizeConfig({ taskConcurrency: options.concurrency ?? 2 })
   const make = () => registerWorkspaceTasks(ctx, settings, runtime)
@@ -65,14 +60,14 @@ function finishChild(f, task, verdict = 'VERIFIED', report = 'PASS') {
   session.append('assistant/message', { message: { content: [{ type: 'text', text: report }] } })
   session.append('turn/end', { reason: { kind: 'completed' } })
 }
-const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', writeScopes: ['lib'], base: 'local-base' }
+const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', writeScopes: ['lib'] }
 
 test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
   const f = await fixture(t)
   assert.equal(f.definitions.size, 5)
   for (const { definition, argumentCount } of f.definitions.values()) {
     assert.equal(typeof definition.output.schema.type, 'string')
-    assert.equal(argumentCount, 1)
+    assert.equal(argumentCount, 2)
   }
   assert.equal(await f.tasks.isEnabled('root'), false)
   for (const { definition } of f.definitions.values()) {
@@ -91,8 +86,8 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 })
 
 test('late optional services enable already registered task tools dynamically', async t => {
-  const f = await fixture(t, { deferServices: ['sessionController', 'worktrees', 'sessions'] })
-  assert.deepEqual([...f.definitions.keys()], ['create', 'list', 'get', 'wait', 'cancel'].map(name => `pstack_task_${name}`))
+  const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] })
+  assert.deepEqual([...f.definitions.keys()], [...['create', 'control', 'output', 'status'].map(name => `pstack_task_${name}`), 'pstack_resource'])
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
@@ -111,13 +106,13 @@ test('late optional services enable already registered task tools dynamically', 
   const task = await f.definitions.get('pstack_task_create').definition.execute(taskArgs, { agent: f.root })
   assert.equal(task.status, 'running')
 
-  delete f.services.worktrees
+  delete f.services.sessionController.wait
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
     await assert.rejects(definition.execute({}, { agent: f.root }), /Task tools require/)
   }
-  f.services.worktrees = f.deferredServices.worktrees
+  f.services.sessionController.wait = async () => {}
   assert.equal(f.tasks.enabled, true)
   assert.equal(f.tasks.visible(f.root), true)
 })
@@ -125,10 +120,9 @@ test('late optional services enable already registered task tools dynamically', 
 test('unavailable reasons identify missing services without exposing diagnostics', async t => {
   const f = await fixture(t)
   assert.equal(f.tasks.unavailableReason(), null)
-  delete f.services.worktrees
+  delete f.services.sessionController.wait
   const reason = f.tasks.unavailableReason()
-  assert.match(reason, /@deepseek-ai\/dsh-experimental-tool-worktree/)
-  assert.match(reason, /install\/enable.*restart DSH/)
+  assert.match(reason, /session controller unavailable/)
   await assert.rejects(f.tasks.list(f.root), error => {
     assert.match(error.message, /^Task tools require an active root \/pstack session/)
     assert.ok(error.message.endsWith(reason))
@@ -142,8 +136,8 @@ test('unavailable reasons identify missing services without exposing diagnostics
   assert.match(f.tasks.unavailableReason(), /pstack runtime unavailable/)
 })
 
-test('HTTP task mode reports the missing worktree prerequisite with 503', async t => {
-  const f = await fixture(t, { deferServices: ['worktrees'] }), mounts = []
+test('HTTP task mode reports the missing controller prerequisite with 503', async t => {
+  const f = await fixture(t, { deferServices: ['sessionController'] }), mounts = []
   f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
   registerConfigRoute(f.ctx, f.settings, undefined, undefined, f.tasks)
   let status, value
@@ -152,28 +146,30 @@ test('HTTP task mode reports the missing worktree prerequisite with 503', async 
   { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
   assert.equal(status, 503)
   assert.deepEqual(value, { ok: false, reason: f.tasks.unavailableReason() })
-  assert.match(value.reason, /@deepseek-ai\/dsh-experimental-tool-worktree/)
+  assert.match(value.reason, /session controller unavailable/)
   assert.equal(await f.tasks.isEnabled('root'), false)
 })
 
 test('concurrency, base resolution, marker, brief, completion and queue scheduling', async t => {
   const f = await fixture(t)
   await f.tasks.setEnabled('root', true)
-  const [a, b, c] = await Promise.all([1, 2, 3].map(() => f.tasks.create(f.root, taskArgs)))
+  const [a, b, c] = await Promise.all([1, 2, 3].map(i => f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib/' + i] })))
   assert.equal(a.status, 'running'); assert.equal(b.status, 'running'); assert.equal(c.status, 'queued')
   assert.equal(f.calls.filter(call => call[0] === 'create').length, 2)
   assert.deepEqual(f.calls[0], ['create', { cwd: f.cwd, agentPreset: 'fixture' }])
-  const worktree = f.calls.find(call => call[0] === 'worktree')
-  assert.equal(worktree[2].from, 'local-base'); assert.equal(worktree[2].fetch, false)
-  assert.match(worktree[2].name, /^pstack-[a-z0-9-]+$/)
-  assert.equal(a.baseCommit, 'a'.repeat(40))
-  const marker = JSON.parse(await readFile(join(a.worktreePath, '.pstack/task-session.json'), 'utf8'))
-  assert.deepEqual(marker, { taskId: a.id, coordinatorSessionId: 'root', storePath: join(f.cwd, '.pstack/workspace-tasks/root.json') })
+  const marker = JSON.parse(await readFile(join(f.cwd, '.pstack/task-sessions', a.sessionId + '.json'), 'utf8'))
+  assert.equal(marker.coordinatorSessionId, 'root')
+  assert.equal(marker.taskId, a.id)
+  assert.equal(marker.cwd, f.cwd)
+  assert.equal(f.tasks.visible(f.root), true)
+  assert.equal(f.tasks.visible(f.agents.get(a.sessionId)), false)
+  await assert.rejects(f.make().setEnabled(a.sessionId, true), /coordinator/)
+  await assert.rejects(f.tasks.create(f.agents.get(a.sessionId), taskArgs), /Task tools require/)
   const prompt = f.calls.find(call => call[0] === 'prompt')[1]
   assert.equal(prompt.mode, 'queue'); assert.equal(prompt.sessionId, a.sessionId); assert.ok(prompt.requestId)
-  assert.match(prompt.content[0].text, /Commit all implementation work/)
-  assert.match(prompt.content[0].text, /pstack_verify and pstack_closeout/)
-  assert.match(prompt.content[0].text, /Do not commit .pstack or decisions.tsv/)
+  assert.match(prompt.content[0].text, /pstack_implement/)
+  assert.match(prompt.content[0].text, /pstack_verify.*pstack_closeout/)
+  assert.match(prompt.content[0].text, /Never stage, commit/)
   f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
   finishChild(f, a)
   const done = await f.tasks.wait(f.root, { taskId: a.id, timeoutSeconds: 0 })
@@ -190,13 +186,15 @@ test('wait detects input, cancel retains metadata and resumes queued tasks', asy
   f.states.set(a.sessionId, { running: true, queue: [], pendingInput: ['approval'] })
   assert.equal((await f.tasks.wait(f.root, { taskId: a.id, timeoutSeconds: 1 })).status, 'waiting')
   assert.equal(f.calls.find(call => call[0] === 'wait')[1].timeoutMs, 1000)
-  assert.equal((await f.tasks.cancel(f.root, a.id)).status, 'cancelled')
+  const control = f.definitions.get('pstack_task_control').definition
+  await assert.rejects(control.execute({ taskId: a.id }, { agent: f.root }), /Expected retry or cancel/)
+  assert.equal((await control.execute({ taskId: a.id, action: 'cancel' }, { agent: f.root })).status, 'cancelled')
   assert.equal((await f.tasks.get(f.root, b.id)).status, 'running')
   assert.deepEqual(f.calls.find(call => call[0] === 'cancel')[1], { sessionId: a.sessionId })
   await assert.rejects(f.tasks.get(f.root, 'missing'), /Unknown task/)
 })
 
-for (const failure of ['session', 'worktree', 'prompt']) test(`failed ${failure} startup persists failure`, async t => {
+for (const failure of ['session', 'prompt']) test(`failed ${failure} startup persists failure`, async t => {
   const f = await fixture(t, { fail: failure })
   await f.tasks.setEnabled('root', true)
   const task = await f.tasks.create(f.root, taskArgs)
@@ -245,13 +243,13 @@ test('restart observes child failures and missing services hide tools', async t 
   f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'model failed' } } } })
   const restored = await f.make().get(f.root, task.id)
   assert.equal(restored.status, 'failed'); assert.equal(restored.error, 'model failed')
-  delete f.services.worktrees
+  delete f.services.sessionController.wait
   const unavailable = f.make()
   assert.equal(unavailable.enabled, false)
   assert.equal(unavailable.visible(f.root), false)
 })
 
-test('tree cap and queued cancellation preserve branch isolation', async t => {
+test('tree cap and queued cancellation preserve session isolation', async t => {
   const f = await fixture(t, { concurrency: 1 })
   await f.tasks.setEnabled('root', true)
   for (let i = 0; i < 32; i++) await f.tasks.create(f.root, taskArgs)
@@ -1172,4 +1170,337 @@ test('fresh active sessions can opt in, outstanding work blocks closeout without
   hooks.get('session/event')(f.root.session, { type: 'pstack/audit', data: { kind: 'task', taskId: 'fresh-task',
     fingerprint: await projectFingerprint(f.cwd, settings.decisionLog) } })
   assert.equal((await runtime.closeout(f.root, 'read-only')).verdict, 'VERIFIED')
+})
+
+test('failed attempts are explicitly linked and only successful replacement clears the blocker', async t => {
+  const f = await fixture(t)
+  f.runtime.taskId = () => 'scope'
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  const stop = (task, verdict) => {
+    f.states.get(task.sessionId).running = false
+    finishChild(f, task, verdict)
+  }
+  stop(a, 'NOT_VERIFIED')
+  await f.tasks.list(f.root)
+  const issues = () => f.tasks.closeoutIssues(f.root.session, 'scope')
+  assert.equal((await issues()).length, 1)
+  const control = f.definitions.get('pstack_task_control').definition
+  const b = await control.execute({ taskId: a.id, action: 'retry' }, { agent: f.root, callId: 'retry-a' })
+  assert.equal(b.retryOf, a.id)
+  assert.notEqual(b.sessionId, a.sessionId)
+  await assert.rejects(f.tasks.retry(f.root, a.id), /successor/)
+  stop(b, 'NOT_VERIFIED')
+  assert.equal((await issues()).length, 2)
+  const c = await f.tasks.retry(f.root, b.id)
+  stop(c, 'VERIFIED')
+  assert.deepEqual(await issues(), [])
+  assert.deepEqual((await f.make().list(f.root)).map(row => row.status), ['failed', 'failed', 'completed'])
+  assert.deepEqual(await f.make().closeoutIssues(f.root.session, 'scope'), [])
+})
+
+test('module bounds, output pagination and a shared parent panel are independent of agent counts', async t => {
+  const f = await fixture(t, { concurrency: 3 })
+  await f.tasks.setEnabled('root', true)
+  const start = (path, callId) => f.tasks.create(f.root, { ...taskArgs, writeScopes: [path] }, null, callId)
+  const a = await start('lib/a/', 'first'), b = await start('lib/a/index.js', 'second'), c = await start('lib/ab', 'third')
+  assert.deepEqual([a.status, b.status, c.status], ['running', 'queued', 'running'])
+  const child = f.agents.get(a.sessionId).session
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { path: 'lib/a/index.js' }), undefined)
+  assert.ok(f.tasks.writeDenial(child, f.cwd, { path: 'lib/ab/index.js' }))
+  assert.ok(f.tasks.writeDenial(child, f.cwd, { path: '../other.js' }))
+  assert.equal(f.make().isWorker(child.id), true)
+  child.append('assistant/message', { message: { content: [{ type: 'text', text: 'abcdef'.repeat(50000) }] } })
+  f.services.sessionController.wait = async () => ({ state: f.states.get(child.id), output: { records: ['x'.repeat(300000)] } })
+  const waited = await f.tasks.wait(f.root, { timeoutSeconds: 1 })
+  assert.ok(JSON.stringify(waited).length < 1500)
+  assert.ok(JSON.stringify(await f.tasks.get(f.root, a.id)).length < 2500)
+  assert.deepEqual(await f.tasks.output(f.root, { taskId: a.id, offset: 1, limit: 3 }),
+    { taskId: a.id, text: 'bcd', nextOffset: 4 })
+  assert.equal((await f.tasks.panel('root', 'first')).agents.length, 3)
+  assert.equal(await f.tasks.panel('root', 'second'), null)
+  assert.equal((await f.tasks.create(f.root, { title: 'unscoped', prompt: 'shared' })).status, 'queued')
+})
+
+test('two slots dispatch the third session after turn end without polling by the parent', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const [a, b, c] = await Promise.all(['a','b','c'].map(path => f.tasks.create(f.root, { ...taskArgs, writeScopes: [path] })))
+  assert.deepEqual([a.status, b.status, c.status], ['running', 'running', 'queued'])
+  f.states.get(a.sessionId).running = false
+  finishChild(f, a)
+  f.ctx.hooks.get('session/event')(f.agents.get(a.sessionId).session, { type: 'turn/end' })
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    if (data.tasks[2].status === 'running') {
+      assert.deepEqual(data.tasks.map(task => task.status), ['completed', 'running', 'running'])
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+  assert.fail('third session did not start')
+})
+
+test('module fingerprints ignore adjacent work but bind changes inside the module', async t => {
+  const f = await fixture(t)
+  await mkdir(join(f.cwd, 'lib'))
+  const hash = () => projectFingerprint(f.cwd, '.pstack/task-sessions/worker.tsv', ['lib'])
+  const before = await hash()
+  await writeFile(join(f.cwd, 'outside.js'), 'other worker')
+  assert.equal(await hash(), before)
+  await writeFile(join(f.cwd, 'lib/inside.js'), 'this worker')
+  assert.notEqual(await hash(), before)
+})
+
+async function lab(t, count, ids = ['board-A']) {
+  const f = await fixture(t, { concurrency: count })
+  await f.tasks.setEnabled('root', true)
+  const resourcePools = [{ name: 'board', candidates: ids }]
+  const workers = []
+  for (let i = 0; i < count; i++) {
+    const task = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-' + i], resourcePools }, null, 'lab-' + i)
+    assert.equal(task.status, 'running')
+    assert.equal(task.resource.state, 'unrequested')
+    const agent = f.agents.get(task.sessionId)
+    const run = (args, signal) => f.definitions.get('pstack_resource').definition.execute(args, { agent, signal })
+    workers.push({ task, agent, acquire: (timeoutSeconds = 2, signal) => run({ action: 'acquire', timeoutSeconds }, signal),
+      release: lease => run({ action: 'release', leaseId: lease.leaseId }) })
+  }
+  return { ...f, workers }
+}
+
+test('two boards serve three ready sessions, independent preparation and review do not occupy boards', async t => {
+  const f = await lab(t, 3, ['board-A', 'board-B'])
+  const [a, b, c] = f.workers
+  const { options } = f.definitions.get('pstack_resource')
+  assert.equal(options.when({ agent: f.root }), false)
+  assert.equal(options.when({ agent: a.agent }), true)
+  assert.equal(options.when({ agent: { session: { ...a.agent.session, header: { origin: 'subagent' } } } }), false)
+  assert.match(f.calls.find(call => call[0] === 'prompt')[1].content[0].text, /pstack_resource/)
+  const [one, two] = await Promise.all([a.acquire(), b.acquire()])
+  assert.deepEqual([one.resources[0].id, two.resources[0].id], ['board-A', 'board-B'])
+  await assert.rejects(a.release(two), /foreign/)
+  const third = c.acquire()
+  assert.deepEqual((await f.tasks.list(f.root)).map(item => item.resource.state), ['held', 'held', 'waiting'])
+  const panel = await f.tasks.panel('root', 'lab-0')
+  assert.match(panel.agents[2].label, /等待资源/)
+  assert.match(panel.agents[1].label, /占用 board-B/)
+  assert.equal((await f.tasks.closeoutIssues(b.agent.session)).length, 1)
+  await b.release(two)
+  const handoff = await third
+  assert.equal(handoff.resources[0].id, 'board-B')
+  assert.notEqual(handoff.leaseId, two.leaseId)
+  assert.deepEqual(await f.tasks.closeoutIssues(b.agent.session), [])
+  assert.equal(f.states.get(b.task.sessionId).running, true)
+  await c.release(handoff)
+  await a.release(one)
+})
+
+test('FIFO handoff continues while the coordinator is blocked in sessionController.wait', async t => {
+  const f = await lab(t, 3)
+  const [a, b, c] = f.workers
+  const one = await a.acquire()
+  let unblock, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { unblock = resolve })
+  f.services.sessionController.wait = async () => { entered(); await gate }
+  const parent = f.tasks.wait(f.root, { taskId: b.task.id, timeoutSeconds: 1 })
+  await ready
+  try {
+    const second = b.acquire(), third = c.acquire()
+    await a.release(one)
+    const next = await second
+    assert.equal(next.status, 'acquired')
+    assert.equal((await f.tasks.get(f.root, c.task.id)).resource.state, 'waiting')
+    await b.release(next)
+    await c.release(await third)
+  } finally { unblock(); await parent }
+})
+
+test('interrupted or timed-out waiters hold nothing, unconfirmed cancellation retains the lease', async t => {
+  const f = await lab(t, 3)
+  const [a, b, c] = f.workers
+  const lease = await a.acquire()
+  const abort = new AbortController()
+  const waiting = b.acquire(2, abort.signal)
+  await f.tasks.list(f.root)
+  abort.abort(new Error('stop waiting'))
+  await assert.rejects(waiting, /stop waiting/)
+  assert.equal((await c.acquire(0.01)).status, 'busy')
+  const cancel = f.services.sessionController.cancel
+  f.services.sessionController.cancel = async () => ({ accepted: false })
+  await assert.rejects(f.tasks.cancel(f.root, a.task.id), /rejected/)
+  assert.equal((await c.acquire(0)).status, 'busy')
+  f.services.sessionController.cancel = cancel
+  const third = c.acquire()
+  await f.tasks.cancel(f.root, a.task.id)
+  const successor = await third
+  assert.equal(successor.status, 'acquired')
+  await c.release(successor)
+  const audit = await f.tasks.audit(f.root, {})
+  assert.deepEqual(audit.requests.map(r => r.state), ['reclaimed', 'cancelled', 'timeout', 'timeout', 'released'])
+  assert.equal(audit.metrics[0].reclaimed, 1)
+  assert.equal(audit.metrics[0].held, 0)
+  await assert.rejects(a.release(lease), /active assignment/)
+})
+
+test('reload preserves a live lease and idle without release fails delivery and reclaims the board', async t => {
+  const f = await lab(t, 2)
+  const [a, b] = f.workers
+  const first = await a.acquire()
+  const restored = f.make()
+  assert.equal((await b.acquire(0)).status, 'busy')
+  assert.equal((await a.acquire()).leaseId, first.leaseId)
+  assert.equal((await restored.closeoutIssues(b.agent.session)).length, 1)
+  finishChild(f, a.task)
+  f.states.get(a.task.sessionId).running = false
+  const grant = b.acquire()
+  const failed = await restored.get(f.root, a.task.id)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /尚未释放/)
+  await b.release(await grant)
+  const retry = await restored.retry(f.root, a.task.id)
+  assert.deepEqual(retry.resourcePools, a.task.resourcePools)
+  assert.equal(retry.resource.state, 'unrequested')
+})
+
+test('a worker can rotate through different resources, blocked bundles hold no partial allocations', async t => {
+  const f = await fixture(t, { concurrency: 3 })
+  await f.tasks.setEnabled('root', true)
+  const pools = [
+    { name: 'license', candidates: ['license:1'] },
+    { name: 'deploy', candidates: ['env:staging'], guardTools: ['deploy_staging'] },
+  ]
+  const create = async (path, resourcePools) => {
+    const task = await f.tasks.create(f.root, { ...taskArgs, writeScopes: [path], resourcePools })
+    const agent = f.agents.get(task.sessionId)
+    const run = args => f.definitions.get('pstack_resource').definition.execute(args, { agent })
+    return { agent, acquire: pools => run({ action: 'acquire', pools, timeoutSeconds: 2 }),
+      release: lease => run({ action: 'release', leaseId: lease.leaseId }) }
+  }
+  const a = await create('code', pools)
+  const b = await create('review', pools)
+  const c = await create('docs', [{ name: 'environment', candidates: ['env:staging'] }])
+  const guarded = () => f.tasks.resourceDenial(a.agent.session, { name: 'deploy_staging', agent: a.agent })
+  await assert.rejects(a.acquire(['undeclared']), /Unknown/)
+  const seat = await a.acquire(['license'])
+  assert.match(guarded(), /deploy/)
+  await assert.rejects(a.acquire(['deploy']), /Release/)
+  const both = b.acquire(['license', 'deploy'])
+  const environment = await c.acquire(['environment'])
+  assert.equal(environment.resources[0].id, 'env:staging')
+  await a.release(seat)
+  assert.match((await f.tasks.closeoutIssues(a.agent.session))[0].message, /deploy/)
+  await c.release(environment)
+  const bundle = await both
+  assert.deepEqual(bundle.resources.map(item => item.id), ['license:1', 'env:staging'])
+  await b.release(bundle)
+  const deployment = await a.acquire(['deploy'])
+  assert.equal(guarded(), undefined)
+  await assert.rejects(a.release(seat), /stale/)
+  await a.release(deployment)
+  assert.match(guarded(), /deploy/)
+  assert.deepEqual(await f.tasks.closeoutIssues(a.agent.session), [])
+})
+
+for (const capacity of [1, 2]) test(`four ready sessions contend for ${capacity} units and leave a durable schedule`, async t => {
+  const ids = Array.from({ length: capacity }, (_, i) => 'slot-' + i)
+  const f = await lab(t, 4, ids)
+  // All four requests enter the coordinator lock before this snapshot. No
+  // holder releases until we observe the other workers blocked.
+  const requests = f.workers.map(worker => worker.acquire(30))
+  const snapshot = await f.tasks.list(f.root)
+  assert.deepEqual(snapshot.map(t => t.resource.state), f.workers.map((_, i) => i < capacity ? 'held' : 'waiting'))
+  const panel = await f.tasks.panel('root', 'lab-0')
+  assert.equal(panel.resourceMetrics[0].waiting, 4 - capacity)
+  assert.equal(panel.resourceMetrics[0].held, capacity)
+  for (const [i, worker] of f.workers.entries()) {
+    const lease = await requests[i]
+    assert.equal(lease.resources[0].id, ids[i % capacity])
+    const release = await worker.release(lease)
+    assert.equal(release.requestId, lease.requestId)
+    assert.equal(release.heldMs, release.releasedAt - lease.since)
+  }
+  const audit = await f.make().audit(f.root, {})
+  assert.equal(audit.requests.length, 4)
+  assert.equal(new Set(audit.requests.map(row => row.leaseId)).size, 4)
+  const [metrics] = audit.metrics
+  assert.equal(metrics.peak, capacity)
+  assert.equal(metrics.conflicts, 4 - capacity)
+  assert.equal(metrics.waiting + metrics.held, 0)
+  assert.ok(metrics.utilization >= 0 && metrics.utilization <= 100)
+  for (const [i, row] of audit.requests.entries()) {
+    assert.equal(row.state, 'released')
+    assert.equal(row.waitMs, i < capacity ? 0 : row.since - row.requestedAt)
+    if (i >= capacity) assert.ok(row.since >= audit.requests[i - capacity].releasedAt)
+  }
+})
+
+test('failed reviews reach a bounded retry limit without hiding the blocker', async t => {
+  const f = await fixture(t)
+  f.runtime.taskId = () => 'attempts'
+  f.runtime.query = () => ({ verification: { verdict: 'ISSUES', summary: 'missing validation', findings: ['getter'] } })
+  await f.tasks.setEnabled('root', true)
+  let task = await f.tasks.create(f.root, taskArgs)
+  for (let i = 0; i <= 2; i++) {
+    finishChild(f, task, 'NOT_VERIFIED', 'ISSUES')
+    f.states.get(task.sessionId).running = false
+    const failed = await f.tasks.get(f.root, task.id)
+    assert.equal(failed.recovery.remaining, 2 - i)
+    assert.equal(failed.diagnostics.review, 'ISSUES')
+    if (i === 2) break
+    task = await f.tasks.retry(f.root, task.id)
+    assert.match(f.calls.findLast(call => call[0] === 'prompt')[1].content[0].text, /missing validation/)
+  }
+  await assert.rejects(f.make().retry(f.root, task.id), /Retry limit/)
+  const issues = await f.tasks.closeoutIssues(f.root.session, 'attempts')
+  assert.deepEqual(issues.filter(i => i.recovery).map(i => i.recovery.action), ['report-blocked'])
+})
+
+test('module review distinguishes pre-existing work, peer writes and missing attribution', async t => {
+  const { assignmentEvidence } = await import('../lib/review-evidence.mjs')
+  const f = await fixture(t)
+  await mkdir(join(f.cwd, 'lib'))
+  for (const name of ['edit', 'remove', 'keep']) await writeFile(join(f.cwd, 'lib', name), 'existing')
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['peer'] })
+  await writeFile(join(f.cwd, 'lib/edit'), 'changed')
+  await writeFile(join(f.cwd, 'lib/new'), 'added')
+  await rm(join(f.cwd, 'lib/remove'))
+  await writeFile(join(f.cwd, 'peer'), 'other task')
+  const job = await f.make().reviewContext(f.agents.get(task.sessionId).session, [])
+  assert.equal(job.peers[0].writeScopes[0], 'peer')
+  const files = []
+  const fingerprint = await projectFingerprint(f.cwd, task.auditLog, task.writeScopes, files)
+  const write = { path: 'lib/edit', beforeHash: new Map(job.baseline.files).get('lib/edit'),
+    afterHash: new Map(files).get('lib/edit'), actor: 'writer', route: 'model' }
+  job.writingEvidence.push(write)
+  const changes = assignmentEvidence(job, files, fingerprint).changes
+  assert.deepEqual(changes.map(c => [c.path, c.change, c.attributed]), [
+    ['lib/edit', 'modified', true], ['lib/remove', 'deleted', false], ['lib/new', 'added', false],
+  ])
+  write.afterHash = 'different'
+  assert.equal(assignmentEvidence(job, files, fingerprint).changes[0].attributed, false)
+})
+
+test('restart marks disconnected waiters without assigning their units or counting offline time', async t => {
+  const f = await lab(t, 2)
+  const [a, b] = f.workers
+  const lease = await a.acquire()
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = JSON.parse(await readFile(path, 'utf8'))
+  data.tasks[1].resourceHistory = [{ requestId: 'old', state: 'queued', requestedAt: 100, queuedAt: 100, pools: ['board'] }]
+  await writeFile(path, JSON.stringify(data))
+  const restored = f.make()
+  const audit = await restored.audit(f.root, {})
+  assert.deepEqual(audit.requests.map(r => r.state), ['held', 'interrupted'])
+  assert.equal(audit.metrics[0].waitMs, 0)
+  assert.equal(audit.metrics[0].waiting, 0)
+  assert.equal((await b.acquire(0)).status, 'busy')
+  await a.release(lease)
+  const final = await f.make().audit(f.root, {})
+  assert.deepEqual(final.requests.map(r => r.state), ['released', 'interrupted', 'timeout'])
 })

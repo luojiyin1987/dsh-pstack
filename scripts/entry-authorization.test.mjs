@@ -207,7 +207,7 @@ test('native session and incremental host projection authorize the same turn aft
     output: { schema: { type: 'object' }, render: () => [] }, execute: () => assert.fail('must not spawn a model') })
   const settings = normalizeConfig({ models: { 'feature-refactoring': 'vendor/code' } })
   const authorization = registerModeTracking(ctx, settings, createModeState())
-  registerSessionRuntime(ctx, settings, authorization)
+  const runtime = registerSessionRuntime(ctx, settings, authorization)
   const session = sessions.create('session-entry-native', { meta: { cwd } })
   session.append('user/message', { id: 'old', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Earlier work' }] }, { surfaceOp: 'append' })
   const parent = { provider: 'parent', model: 'current' }, request = { provider: 'vendor', model: 'code' }
@@ -222,7 +222,7 @@ test('native session and incremental host projection authorize the same turn aft
   const admitted = await pending
   const notice = admitted.messages.at(-1).content[0].text
   assert.match(notice, /本会话已授权子模型：vendor\/code/)
-  const result = await tools.get('pstack_preflight').execute({ binding: 'feature-refactoring' }, { agent, signal: new AbortController().signal })
+  const result = await runtime.prepare({ binding: 'feature-refactoring' }, { agent, signal: new AbortController().signal })
   assert.equal(result.resolved.status, 'available')
   assert.deepEqual(JSON.parse(JSON.stringify(handle.stateOf(session))), [request])
   assert.doesNotThrow(() => native.assert({ routes: handle.stateOf(session) }, parent, request))

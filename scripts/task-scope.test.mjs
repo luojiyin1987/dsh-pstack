@@ -69,7 +69,9 @@ test('per-task ends at the root turn boundary, disables tools and preflight, and
   await f.end()
   assert.equal(f.state.query('root').mode, 'off')
   assert.equal(f.mode.isActive(f.parent), false)
-  for (const name of ['pstack_preflight', 'pstack_verify', 'pstack_closeout', 'pstack_collaboration']) {
+  assert.equal(f.definitions.has('pstack_preflight'), false)
+  assert.equal(f.definitions.has('pstack_verify'), false)
+  for (const name of ['pstack_closeout', 'pstack_collaboration']) {
     assert.equal(f.definitions.get(name).options.when({ agent: f.agent }), false, name)
   }
   assert.equal((await f.preStep()).messages.length, 1)
@@ -206,10 +208,16 @@ test('installed host supports durable task exit and bounded candidate/review sta
   const { agentEvents } = await host('dsh-agent')
   ctx.provide('systemPrompt', { tools: () => () => {} })
   const tools = new ToolsService(ctx)
-  const panel = registerCollaboration(ctx, { discussionAgents: 3, runtime: { isActive: mode.isActive, retain: mode.retain, release: mode.release, query: () => null } })
+  const { NativeToolRegistry } = await host('dsh-tool-registry-native')
+  tools.setRoot(new NativeToolRegistry())
+  const panel = registerCollaboration(ctx, { discussionAgents: 3, runtime: { isActive: mode.isActive, canList: mode.canList, retain: mode.retain, release: mode.release, query: () => null } })
   const agent = { id: 'native-lead', sessionId: session.id, session, ctx }
+  assert.deepEqual(tools.getAll(agent), [])
+  ctx.emit('agent/inbox/claimed', { agent, message: { source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' } } })
+  assert.equal(mode.isActive(session), false, 'claiming an instruction does not authorize execution')
+  assert.deepEqual(tools.getAll(agent).map(tool => tool.name), ['pstack_collaboration'])
   session.append('user/message', { id: 'second-entry', role: 'user', source: { kind: 'skill-invocation', name: 'pstack', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
-  const call = (args, callId = 'work') => (tools.registered ? tools.registered('pstack_collaboration') : tools.get('pstack_collaboration')).execute(args, { agent, callId, signal: new AbortController().signal })
+  const call = (args, callId = 'work') => tools.get('pstack_collaboration', agent).execute(args, { agent, callId, signal: new AbortController().signal })
   await call({ action: 'start', title: 'Three candidates' })
   for (const id of ['a', 'b', 'c']) {
     const child = create(`native-${id}`)
@@ -233,6 +241,8 @@ test('installed host supports durable task exit and bounded candidate/review sta
   })
   await call({ action: 'finish', groupId: 'review', summary: 'Review complete' })
   assert.equal(panel.query(session.id, 'review').agents.length, 1)
+  ctx.emit('agent/inbox/claimed', { agent, message: { source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' } } })
+  assert.deepEqual(tools.getAll(agent), [])
   session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   await Promise.resolve()
   assert.equal(mode.isActive(session), false)

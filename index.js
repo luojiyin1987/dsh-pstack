@@ -23,9 +23,8 @@ import { registerSessionRuntime } from './lib/session-runtime.mjs'
 import { registerDelegation } from './lib/delegation.mjs'
 import { registerWorkspaceTasks } from './lib/workspace-tasks.mjs'
 import { scanLocalClis } from './lib/detect-models.mjs'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { hostModule } from './lib/host-module.mjs'
+import { fileURLToPath } from 'node:url'
 
 const PROVIDER_NAME = 'pstack'
 
@@ -45,31 +44,13 @@ const REGISTRY_FILE = new URL('./assets/registry.json', import.meta.url)
  * package, so the specifier is resolved from there rather than imported bare.
  * @returns the schema factory, or undefined when the host cannot supply it.
  */
-function installAnchors() {
-  const anchors = new Set()
-  const push = (path) => {
-    if (typeof path === 'string' && path !== '') anchors.add(path)
-  }
-  push(process.env.DSH_INSTALL_DIR)
-  // Desktop ships the CLI inside app.asar; the Host process has no DSH_INSTALL_DIR.
-  push(join(process.resourcesPath ?? '', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
-  push(join(process.resourcesPath ?? '', 'app', 'node_modules', '@deepseek-ai', 'dsh'))
-  return [...anchors]
-}
-
 async function loadSchema() {
-  const require = createRequire(import.meta.url)
-  for (const anchor of installAnchors()) {
-    try {
-      const entry = require.resolve('@deepseek-ai/schemastery', { paths: [anchor] })
-      const module = await import(pathToFileURL(entry).href)
-      const factory = module.default ?? module
-      if (typeof factory?.object === 'function') return factory
-    } catch {
-      // try the next anchor
-    }
-  }
-  return undefined
+  const entry = hostModule('@deepseek-ai/schemastery')
+  if (!entry) return undefined
+  const module = await import(entry).catch(() => undefined)
+  if (!module) return undefined
+  const factory = module.default ?? module
+  return typeof factory?.object === 'function' ? factory : undefined
 }
 
 const schema = await loadSchema()
@@ -239,7 +220,7 @@ function createProvider(ctx, settings, nativeExit, collaboration, runtime) {
         source: known.source,
         resourceBase: known.resourceBase,
         path: known.path,
-        content: known.locator.mode ? `${body}${renderSettings(settings, await routeHealth(ctx, settings), collaboration.enabled)}\nSession checks: ${runtime.enabled ? 'pstack_preflight, pstack_verify and pstack_closeout are available. Global catalogue metadata is not permission. Read the runtime session preflight before delegation.' : 'runtime checks unavailable; session authorization and independent verification are NOT VERIFIED.'}\n` : body,
+        content: known.locator.mode ? `${body}${renderSettings(settings, await routeHealth(ctx, settings), collaboration.enabled)}\nSession checks: ${runtime.enabled ? 'Delegation checks the binding automatically. Use pstack_verify if configured, then pstack_closeout.' : 'runtime checks unavailable; session authorization and independent verification are NOT VERIFIED.'}\n` : body,
       }
     },
   }

@@ -20,7 +20,7 @@ function fixture() {
   registerDelegation({ get: () => tools }, runtime)
   const exec = { agent, callId: 'outer', signal: new AbortController().signal }
   const args = { binding: 'bug-fix', description: 'Inspect the failure', prompt: 'Read the named files and return evidence.' }
-  return { tools, runtime, dispatched, native, exec, args, setPrepared: value => { prepared = value },
+  return { tools, runtime, dispatched, native, exec, args, definitions, setPrepared: value => { prepared = value },
     call: (value = args) => definitions.get('pstack_subagent').execute(value, exec) }
 }
 
@@ -32,7 +32,8 @@ test('one entry resolves its binding and forwards exact route/effort into the na
   assert.match(args.prompt, /^Read .*assets\/worker.md before anything else\./)
   assert.ok(args.prompt.endsWith(f.args.prompt))
   assert.deepEqual({ ...args, prompt: f.args.prompt }, { description: f.args.description, prompt: f.args.prompt, provider: 'vendor', model: 'code', reasoning_effort: 'high', agent_preset: 'pstack-readonly' })
-  await f.call({ ...f.args, access: 'workspace-write' })
+  await assert.rejects(f.call({ ...f.args, access: 'workspace-write' }), /pstack_implement/)
+  await f.definitions.get('pstack_implement').execute(f.args, f.exec)
   assert.equal(JSON.parse(f.dispatched[1].calls[0].arguments).agent_preset, undefined)
 })
 
@@ -81,7 +82,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   const { buildSessionHeader } = await host('dsh-session')
   const { ToolsService } = await host('dsh-tools')
   const { NativeToolRegistry } = await host('dsh-tool-registry-native')
-  const { apply: nativeSubagent } = await host('dsh-tool-subagent')
+  const { apply: nativeSubagent } = await import('ds-harness-pstack/native-delegate')
   const { SubagentError } = await host('dsh-subagent')
   const { agentEvents } = await host('dsh-agent')
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-native-journey-'))
@@ -140,6 +141,8 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   // Real preset policy mounts after the root's quota/audit guards.
   applyResearchPolicy(ctx)
   assert.equal(registerDelegation(ctx, runtime), true)
+  assert.deepEqual(tools.getAll(agent).map(tool => tool.name).sort(), ['pstack_closeout', 'pstack_collaboration', 'pstack_implement', 'pstack_subagent'])
+  assert.equal(tools.get('pstack_delegate', agent), undefined)
   const dispatch = async (name, args, owner = agent) => {
     const batch = await tools.execute({ calls: [{ type: 'tool-call', id: `call-${name}-${++serial}`, name, arguments: JSON.stringify(args) }], agent: owner, signal: new AbortController().signal })
     return batch.results[0].result
@@ -226,7 +229,7 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   await agentEvents(ctx, agent).waterfall('agent/pre-step', { agent, signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
   const writeGroup = (await dispatch('pstack_collaboration', { action: 'start', title: 'Three concurrent real file writes', participants: 3 })).value.groupId
   writeBarrier = new Promise(resolve => { releaseWrites = resolve })
-  const work = await Promise.all(['implementation', 'edge-cases', 'cli'].map(name => dispatch('pstack_subagent', { ...args, name, access: 'workspace-write' })))
+  const work = await Promise.all(['implementation', 'edge-cases', 'cli'].map(name => dispatch('pstack_implement', { ...args, name })))
   assert.ok(work.every(result => !result.isError), JSON.stringify(work))
   assert.equal(runtime.query(parent.id).writingRoutes['demo/code'], 3)
   assert.equal(runtime.query(parent.id).writingEvidence.length, 3)
@@ -252,4 +255,17 @@ test('installed DSH pipeline preserves authorization, stage quota, human choice 
   assert.equal((await dispatch('pstack_subagent', args)).isError, true)
   assert.equal(starts, 8)
   assert.equal(agentEvents(ctx, agent) !== undefined, true)
+})
+
+test('the explicit implementation tool reuses native delegation and the module instructions', async () => {
+  const f = fixture()
+  f.runtime.assignment = () => ({ writeScopes: ['lib/a'] })
+  const tool = f.definitions.get('pstack_implement')
+  assert.equal((await tool.execute(f.args, f.exec)).access, 'workspace-write')
+  const call = f.dispatched[0].calls[0]
+  assert.equal(call.name, 'pstack_delegate')
+  const args = JSON.parse(call.arguments)
+  assert.equal(args.agent_preset, undefined)
+  assert.ok(args.prompt.includes('lib/a'))
+  assert.equal((await f.call()).access, 'read-only')
 })

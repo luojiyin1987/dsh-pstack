@@ -355,13 +355,13 @@ window.__ModuleLoader__.load({
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
-      discussionAgents: config?.discussionAgents ?? 3,
+      discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 4,
     })
 
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
-      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3 })
+      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 4 })
       const [effortCache, setEffortCache] = React.useState({})
       const [save, setSave] = React.useState('idle')
       const [adding, setAdding] = React.useState({ id: '', path: '' })
@@ -823,6 +823,10 @@ window.__ModuleLoader__.load({
           h('input', { type: 'checkbox', 'aria-label': '自动授权子模型', checked: draft.autoAuthorizeModels !== false,
             onChange: event => setDraft({ ...draft, autoAuthorizeModels: event.target.checked }) }), '自动开启子代理选模并授权配置模型',
           h('span', { style: S.muted }, '对所有会话生效')),
+        h('div', { className: 'pstack-setting-label', style: S.name }, '并行工作会话上限'),
+        h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '并行工作会话上限', value: draft.taskConcurrency,
+          onChange: event => setDraft({ ...draft, taskConcurrency: Number(event.target.value) }) },
+          ...[1, 2, 3, 4, 5, 6, 7, 8].map(count => h('option', { key: count, value: count }, `${count} 个${count === 4 ? '（默认）' : ''}`))),
         h('div', { className: 'pstack-setting-label', style: S.name }, '每阶段人数上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '每阶段人数上限', value: draft.discussionAgents,
           onChange: event => setDraft({ ...draft, discussionAgents: Number(event.target.value) }) },
@@ -993,6 +997,7 @@ window.__ModuleLoader__.load({
       const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props),
         pollGeneration: 0,
         execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null,
+        taskWorker: HOST_MODE.session === props.sessionId && HOST_MODE.taskWorker,
         taskMode: HOST_MODE.session === props.sessionId && HOST_MODE.taskMode === true,
         taskModeAvailable: HOST_MODE.session === props.sessionId ? HOST_MODE.taskModeAvailable : undefined,
         taskSwitchLocked: HOST_MODE.session === props.sessionId && HOST_MODE.taskSwitchLocked === true,
@@ -1019,6 +1024,7 @@ window.__ModuleLoader__.load({
             HOST_MODE.at = Date.now()
             HOST_MODE.session = session
             HOST_MODE.execution = data?.execution ?? null
+            HOST_MODE.taskWorker = data?.taskWorker === true
             HOST_MODE.taskModeAvailable = typeof data?.taskModeAvailable === 'boolean' ? data.taskModeAvailable : undefined
             HOST_MODE.taskSwitchLocked = data?.taskSwitchLocked === true
             HOST_MODE.taskSwitchLockedReason = typeof data?.taskSwitchLockedReason === 'string' ? data.taskSwitchLockedReason : ''
@@ -1026,7 +1032,7 @@ window.__ModuleLoader__.load({
             if (revision === updates.revision) HOST_MODE.taskMode = data?.taskMode === true
             setHostAnswer(previous => ({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution,
               pollGeneration: issued,
-              taskModeAvailable: HOST_MODE.taskModeAvailable,
+              taskModeAvailable: HOST_MODE.taskModeAvailable, taskWorker: HOST_MODE.taskWorker,
               taskSwitchLocked: HOST_MODE.taskSwitchLocked, taskSwitchLockedReason: HOST_MODE.taskSwitchLockedReason,
               taskMode: revision === updates.revision ? HOST_MODE.taskMode : previous.taskMode }))
             if (HOST_MODE.value) remember(props, HOST_MODE.value)
@@ -1049,6 +1055,7 @@ window.__ModuleLoader__.load({
           updates.pollBlockedThrough = updates.pollIssued
           return updates.pollIssued
         },
+        taskWorker: hostAnswer.session === props.sessionId && hostAnswer.taskWorker,
         taskMode: hostAnswer.session === props.sessionId && hostAnswer.taskMode === true,
         taskModeAvailable: hostAnswer.session === props.sessionId ? hostAnswer.taskModeAvailable : undefined,
         taskSwitchLocked: hostAnswer.session === props.sessionId && hostAnswer.taskSwitchLocked === true,
@@ -1074,7 +1081,7 @@ window.__ModuleLoader__.load({
 
     function ModeMark(props) {
       const typed = readTyped(props)
-      const { mode: hostMode, execution, taskMode, taskModeAvailable, taskSwitchLocked,
+      const { mode: hostMode, execution, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
         hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed)
       const busy = useBusy(props)
 
@@ -1256,7 +1263,7 @@ window.__ModuleLoader__.load({
           boxSizing: 'border-box', padding: 6, borderRadius: 10, zIndex: 2147483646, fontSize: 13,
           color: 'var(--dsw-alias-label-primary, #eee)', background: 'var(--dsw-alias-bg-layer-2, #252525)',
           border: '1px solid var(--dsw-alias-border-l1, #414141)', boxShadow: '0 8px 28px rgba(0,0,0,.4)' },
-      }, h('button', {
+      }, taskWorker ? h('span', { style: S.muted }, '当前为工作会话，由父会话调度') : h('button', {
         type: 'button', role: 'switch', 'aria-label': '多会话任务模式', 'aria-checked': switchValue,
         'aria-busy': save.pending, disabled: save.pending || !props.sessionId || switchLocked, onClick: toggleTaskMode,
         style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16,
@@ -1320,7 +1327,7 @@ window.__ModuleLoader__.load({
     }
 
     const COLLAB_STATUS = {
-      running: '执行中', pending: '等待启动', completed: '已完成', cancelled: '已取消',
+      queued: '排队中', starting: '启动中', waiting: '等待输入', failed: '失败', running: '执行中', pending: '等待启动', completed: '已完成', cancelled: '已取消',
       error: '未完成', unknown: '状态待确认', 'awaiting-summary': '等待汇总',
       interrupted: '本轮已中断', exited: '已退出',
       'not-verified': '收尾未验证',
@@ -1341,6 +1348,7 @@ window.__ModuleLoader__.load({
           const call = chunk.type === 'tool-call-delta' ? chunk : chunk.type === 'block-end' && chunk.block.type === 'tool-call' ? chunk.block : null
           return call?.name === 'pstack_collaboration' ? { id: String(call.id), role: 'start', exclusive: true } : null
         },
+        'subagent/catalog': event => event.data.childId ? { id: 'auto-' + event.data.childId, role: 'start' } : null,
         'tool/call': event => collaborationMatch(event, true),
         'tool/ptc-dispatch-start': event => collaborationMatch(event, false),
         'tool/ptc-dispatch': event => collaborationMatch(event, false),
@@ -1363,7 +1371,17 @@ window.__ModuleLoader__.load({
       },
     }
 
+    function startsWorkspaceTask(data) {
+      if (data.name === 'pstack_task_create' || data.name === 'pstack_task_retry') return true
+      if (data.name !== 'pstack_task_control') return false
+      try {
+        const args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments
+        return args?.action === 'retry'
+      } catch { return false }
+    }
+
     function collaborationMatch(event, exclusive) {
+      if (startsWorkspaceTask(event.data)) return { id: 'tasks-' + (event.data.callId ?? event.data.subCallId), role: 'start' }
       if (event.data.name !== 'pstack_collaboration') return null
       try {
         const args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments
@@ -1373,6 +1391,10 @@ window.__ModuleLoader__.load({
     }
 
     function collaborationCall(event) {
+      if (event.type === 'subagent/catalog' || startsWorkspaceTask(event.data)) {
+        const callId = event.type === 'subagent/catalog' ? 'auto-' + event.data.childId : 'tasks-' + (event.data.callId ?? event.data.subCallId)
+        return { seq: event.seq, action: 'start', phase: 'start', passive: true, callId }
+      }
       const argsRaw = typeof event.data.arguments === 'string' ? event.data.arguments : JSON.stringify(event.data.arguments)
       const finished = event.type === 'tool/ptc-dispatch'
       return { seq: event.seq, callId: String(event.data.callId ?? event.data.subCallId), action: JSON.parse(argsRaw).action,
@@ -1397,6 +1419,7 @@ window.__ModuleLoader__.load({
       try { args = JSON.parse(props.block?.argsRaw ?? props.block?.call?.argsRaw ?? '{}') } catch { /* incomplete call */ }
       const finish = ['finish', 'cancel'].includes(args.action)
       const groupId = props.callId
+      const passive = props.passive === true
       const session = props.sessionId
       const key = `${session ?? ''}:${groupId ?? ''}`
       const [answer, setAnswer] = React.useState({ key, group: null, error: '' })
@@ -1407,7 +1430,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!session || !groupId || finish || failed || props.phase === 'preparing') return
         let alive = true
-        let timer
+        let timer, misses = 0
         const controller = new AbortController()
         const poll = async () => {
           let done = false
@@ -1415,6 +1438,7 @@ window.__ModuleLoader__.load({
             const response = await fetch(`${BASE}/collaboration?session=${encodeURIComponent(session)}&group=${encodeURIComponent(groupId)}`, {
               credentials: 'same-origin', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
             })
+            if (passive && response.status === 404) { done = ++misses >= 3; return }
             if (!response.ok) throw new Error(response.status === 404 ? '等待协作记录，尚未读取到参与者。' : '暂时无法读取协作进度，正在重试。')
             const data = await response.json()
             if (!data.ok || data.group?.id !== groupId) throw new Error('协作记录暂不可用，正在重试。')
@@ -1433,6 +1457,7 @@ window.__ModuleLoader__.load({
         poll()
         return () => { alive = false; controller.abort(); clearTimeout(timer) }
       }, [session, groupId, finish, failed, props.phase])
+      if (passive && (!current.group || (!current.group.workspace && current.group.agents.length < 2))) return null
       if (failed) return h('div', { role: 'status', style: S.muted },
         '协作面板操作未完成：', (props.block.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n'))
       if (finish) return null // The original panel owns the summary, below its participants.
@@ -1456,12 +1481,17 @@ window.__ModuleLoader__.load({
         style: { width: '100%', minWidth: 0, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10,
           overflow: 'hidden', color: 'var(--dsw-alias-label-primary)', margin: '10px 0' },
       },
-      h('details', { open: true, 'aria-label': '多 Agent 讨论' },
+      h('details', { open: true, 'aria-label': group?.workspace ? '多会话执行' : '多 Agent 讨论' },
       h('summary', { style: { padding: '12px 14px', cursor: 'pointer', overflowWrap: 'anywhere' } },
-        h('strong', { style: { fontSize: 13 } }, `多 Agent 讨论 · ${group?.title ?? args.title ?? '并行协作'}`),
+        h('strong', { style: { fontSize: 13 } }, `${group?.workspace ? '多会话执行' : '多 Agent 讨论'} · ${group?.title ?? args.title ?? '并行协作'}`),
         h('span', { role: 'status', style: { ...small, float: 'right', marginLeft: 12 } }, group?.status !== 'cancelled' && group?.audit?.closeout?.verdict === 'VERIFIED_WITH_DEGRADATION'
           ? '已完成 · 编排降级' : group ? COLLAB_STATUS[group.status] ?? '状态待确认' : '正在建立面板')),
       current.error ? h('p', { role: 'status', style: { ...small, padding: '0 14px' } }, current.error) : null,
+      group?.workspace && group.resourceMetrics?.length
+        ? h('div', { 'aria-label': '资源调度', style: { ...small, padding: '0 14px 10px', overflowWrap: 'anywhere' } },
+          ...group.resourceMetrics.map(pool => h('div', { key: pool.name },
+            `${pool.name} · 占用 ${pool.held}/${pool.capacity} · 等待 ${pool.waiting} · 峰值 ${pool.peak} · 利用率 ${pool.utilization == null ? '—' : pool.utilization + '%'}`)))
+        : null,
       !group || group.agents.length === 0
         ? h('p', { style: { ...small, padding: '0 14px 12px', margin: 0 } }, group?.status === 'cancelled' ? '本轮已取消，无参与者，未形成讨论结果。' : '等待 Agent 启动')
         : h('div', { role: 'group', 'aria-label': '并行参与者', tabIndex: 0,
@@ -1496,7 +1526,7 @@ window.__ModuleLoader__.load({
         group.selected.includes(agent.id) ? h('div', { style: { ...small, marginTop: 10, color: 'var(--dsw-alias-brand-primary)' } },
           group.humanChoice === agent.id ? '用户已选择此方案' : '主 Agent 已选用') : null)))),
       h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1)', padding: '12px 14px' } },
-        h('strong', { style: { fontSize: 13 } }, '主 Agent 汇总'),
+        h('strong', { style: { fontSize: 13 } }, group?.workspace ? '会话进度汇总' : '主 Agent 汇总'),
         group?.status === 'awaiting-user' ? h('p', { role: 'status', style: { ...body, marginTop: 8 } },
           group.choiceAvailable ? '请在上方选择更倾向的方案；确认后继续执行。' : '当前宿主暂不能提交方案选择，本轮保持等待。') : null,
         choice.key === key && choice.error ? h('p', { role: 'alert', style: { ...body, marginTop: 8 } }, choice.error) : null,

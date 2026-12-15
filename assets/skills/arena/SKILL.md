@@ -14,7 +14,7 @@ Every candidate gets the same prompt, so the prompt is the contract.
 
 1. State the artifact each candidate is producing.
 2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Resolve candidate routes from the strong and medium pools (`[strong]` and `[medium]`) with the shared [routing policy](../../references/models.md), preferring different vendors. The configured discussion count is the default candidate count and the per-stage ceiling. Use complete preflight invocations, including configured effort; separate briefs may reuse a model when distinct eligible routes are unavailable. A one-seat setting supports one candidate plus a later independent review, with the limited comparison stated.
+3. Resolve candidate routes from the strong and medium pools (`[strong]` and `[medium]`) with the shared [routing policy](../../references/models.md), preferring different vendors. The configured discussion count is the default candidate count and the per-stage ceiling. Supply the pool binding and eligible route to the delegation tool. Separate briefs may reuse a model when distinct eligible routes are unavailable. A one-seat setting supports one candidate plus a later independent review, with the limited comparison stated.
 4. Give each candidate its own output location (a git worktree where possible, otherwise `/tmp/arena-<slug>/candidate-<n>/`), per the **separate-before-serializing-shared-state** principle skill.
 
 ## Phase B: Fan out

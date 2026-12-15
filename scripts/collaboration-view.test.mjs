@@ -164,4 +164,17 @@ export function createSnapshotStore(value) { const listeners=new Set(); return {
   engine.replaceWindow(events, false)
   engine.flush()
   verify()
+  const shared = [
+    events[0], events[1],
+    { event: { ...call('shared'), seq: 2, data: { ...call('shared').data, name: 'pstack_task_create' } } },
+    { event: { type: 'subagent/catalog', seq: 3, time: 3, data: { turn: 1, step: 1, childId: 'worker-a', name: 'A' } } },
+  ]
+  for (const action of ['retry', 'cancel']) {
+    const data = { ...call(action).data, name: 'pstack_task_control', arguments: JSON.stringify({ action, taskId: 'task-1' }) }
+    shared.push({ event: { ...call(action), seq: shared.length, data } })
+  }
+  engine.replaceWindow(shared, false)
+  engine.flush()
+  assert.deepEqual(engine.snapshot('chat').filter(node => node.kind === 'pstack-collaboration').map(node => node.data.callId).sort(),
+    ['auto-worker-a', 'tasks-retry', 'tasks-shared'])
 })
