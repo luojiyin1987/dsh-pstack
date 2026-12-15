@@ -788,6 +788,58 @@ test('native host policy and runtime tools reproduce the missing-policy rejectio
   assert.equal(runtime.query(session.id).writingRoutes['deepseek/flash'], 1)
 })
 
+test('a configured coder blocks direct parent file edits before execution but permits coordination and explicit fallback', async t => {
+  const f = await fixture(t)
+  const dispatch = (name, args, agent = f.agent) => f.hooks.get('tools/pre-execute')[0]({ agent, name, arguments: args }, async () => ({ kind: 'allow' }))
+  const denied = await dispatch('write', { file_path: join(f.cwd, 'feature.mjs') })
+  assert.equal(denied.kind, 'deny')
+  assert.equal(denied.info.code, 'PSTACK_CODING_ROUTE_REQUIRED')
+  assert.match(denied.reason, /openai\/code/)
+  assert.match(denied.reason, /workspace-write/)
+  assert.equal((await dispatch('read', {})).kind, 'allow')
+  assert.equal((await dispatch('write', { file_path: join(f.cwd, f.settings.decisionLog) })).kind, 'allow')
+  await f.call('pstack_preflight', { binding: 'judgment-and-prose' })
+  assert.equal((await dispatch('edit', { file_path: 'feature.mjs' })).kind, 'deny', 'review preflight cannot override the coding assignment')
+  const child = f.session('coder', 'parent')
+  assert.equal((await dispatch('write', { file_path: 'feature.mjs' }, { session: child })).kind, 'allow')
+  f.settings.models['feature-refactoring'] = 'deepseek/flash@high'
+  assert.equal((await dispatch('edit', { path: 'feature.mjs' })).kind, 'allow')
+  f.settings.models['feature-refactoring'] = 'inherit'
+  assert.equal((await dispatch('edit', {})).kind, 'allow')
+  f.settings.models['feature-refactoring'] = 'openai/code'
+  await f.call('pstack_preflight', { binding: 'feature-refactoring', fallbackReason: 'Explicit test degradation after a failed coding route; keep it visible.' })
+  assert.equal((await dispatch('edit', {})).kind, 'allow')
+  assert.match(f.runtime.query('parent').fallbackReason, /Explicit test degradation/)
+})
+
+test('execution indicators use observed routes and release completed or disposed workers', async t => {
+  const f = await fixture(t)
+  await f.call('pstack_preflight', { binding: 'feature-refactoring' })
+  assert.equal(f.runtime.execution('parent').coordinator, '')
+  assert.deepEqual(f.runtime.execution('parent').participants, [], 'prepared GPT config is not an executing GPT worker')
+  f.parent.append('request/context', { provider: 'deepseek', model: 'flash' })
+  const child = f.session('actual-coder', 'parent')
+  child.append('request/context', { provider: 'openai', model: 'code' })
+  f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'run-actual' })
+  const pending = f.session('starting-review', 'parent')
+  pending.header.agentPreset = 'pstack-readonly'
+  f.emit('subagent/start', { id: pending.id, parentSessionId: 'parent', runId: 'run-pending' })
+  const execution = f.runtime.execution('parent')
+  assert.equal(execution.coordinator, 'deepseek/flash')
+  assert.deepEqual(execution.participants.map(row => row.route), ['openai/code', ''])
+  assert.equal(execution.participants[1].label, '研究评审')
+  pending.append('request/header', { header: { config: { provider: 'different', model: 'actual' } } })
+  assert.equal(f.runtime.execution('parent').participants[1].route, 'different/actual', 'observed model wins over configured model')
+  pending.append('assistant/message', { message: { source: { provider: 'fallback', model: 'returned' }, content: [] } })
+  assert.equal(f.runtime.execution('parent').participants[1].route, 'fallback/returned', 'actual output supersedes an earlier request route')
+  child.append('turn/end', { reason: { kind: 'completed' } })
+  f.emit('session/disposed', pending)
+  assert.deepEqual(f.runtime.execution('parent').participants, [])
+  f.parent.append('user/message', { source: { kind: 'skill-invocation', name: 'pstack-off' } })
+  assert.equal(f.runtime.execution('parent'), null)
+  assert.equal(f.runtime.execution('unrelated'), null)
+})
+
 test('preflight memoizes per task and invalidates settings, fallback and new tasks', async t => {
   const f = await fixture(t)
   let calls = 0

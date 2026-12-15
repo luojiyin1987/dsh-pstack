@@ -954,7 +954,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The host's own answer, cached briefly. Undefined means "not asked yet". */
-    const HOST_MODE = { value: undefined, at: 0, session: '' }
+    const HOST_MODE = { value: undefined, execution: null, at: 0, session: '' }
 
     function readHostMode(props) {
       const session = props.sessionId ?? ''
@@ -966,7 +966,8 @@ window.__ModuleLoader__.load({
     function useHostMode(props, typed) {
       // Poll after dispatch too: the input snapshot can clear before the command
       // finishes, and command completion need not change any slot props.
-      const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props) })
+      const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props),
+        execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null })
       const hostMode = hostAnswer.session === props.sessionId ? hostAnswer.mode : ''
       React.useEffect(() => {
         let alive = true
@@ -980,7 +981,8 @@ window.__ModuleLoader__.load({
             HOST_MODE.value = data?.mode === 'on' || data?.mode === 'off' ? data.mode : ''
             HOST_MODE.at = Date.now()
             HOST_MODE.session = session
-            setHostAnswer({ session: props.sessionId, mode: HOST_MODE.value })
+            HOST_MODE.execution = data?.execution ?? null
+            setHostAnswer({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution })
             if (HOST_MODE.value) remember(props, HOST_MODE.value)
           })
           .catch(() => {})
@@ -994,12 +996,23 @@ window.__ModuleLoader__.load({
         }
       }, [props.sessionId, typed])
 
-      return hostMode
+      return { mode: hostMode, execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null }
+    }
+
+    // A local model-family mark; unknown routes keep a neutral fallback. Never
+    // infer execution from the configured role or load third-party logo URLs.
+    function ModelLogo({ route }) {
+      const mark = !route ? '…' : /^cli:/.test(route) ? 'CLI' : /(?:^|\/)(?:gpt|o\d)/i.test(route) ? 'GPT'
+        : /deepseek/i.test(route) ? 'DS' : /claude/i.test(route) ? 'CL' : /gemini/i.test(route) ? 'GE' : 'AI'
+      return h('span', { role: 'img', 'aria-label': route ? `${route} 模型标识` : '等待实际模型信息', title: route || '等待实际模型信息',
+        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22,
+          flexShrink: 0, borderRadius: 6, fontSize: mark.length > 2 ? 8 : 10, fontWeight: 700,
+          background: 'var(--dsw-alias-background-secondary, #333)', color: 'var(--dsw-alias-label-primary)' } }, mark)
     }
 
     function ModeMark(props) {
       const typed = readTyped(props)
-      const hostMode = useHostMode(props, typed)
+      const { mode: hostMode, execution } = useHostMode(props, typed)
       const busy = useBusy(props)
 
       const gate = readGate()
@@ -1011,17 +1024,23 @@ window.__ModuleLoader__.load({
           ? true
           : gate === 'always'
       if (!active) return null
+      const working = busy || (execution?.participants?.length ?? 0) > 0
       return h('div', {
         title: '/pstack：多模型协作',
-        style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
+        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
       h('img', {
         key: 'face',
-        src: busy ? AVATAR : AVATAR_STILL,
-        alt: busy ? 'pstack 任务执行中' : 'pstack 已开启',
+        src: working ? AVATAR : AVATAR_STILL,
+        alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       }),
-      busy ? '执行中' : '空闲中')
+      working ? '执行中' : '空闲中',
+      execution?.coordinator ? h('span', { title: execution.coordinator }, `协调 · ${execution.coordinator.split('/').slice(1).join('/')}`) : null,
+      ...(execution?.participants ?? []).map(agent => h('span', { key: agent.id, title: agent.route || '等待实际模型信息',
+        style: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 } },
+        h(ModelLogo, { route: agent.route }),
+        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`)))
     }
 
     const COLLAB_STATUS = {
@@ -1175,7 +1194,8 @@ window.__ModuleLoader__.load({
           style: { minWidth: 0, borderTop: '1px solid var(--dsw-alias-border-l1)',
             borderLeft: index ? '1px solid var(--dsw-alias-border-l1)' : undefined, padding: 12, display: 'flex', flexDirection: 'column' } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 13 } },
-          h('strong', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, agent.name || '角色待确认'),
+          h('strong', { style: { minWidth: 0, overflowWrap: 'anywhere', display: 'inline-flex', alignItems: 'center', gap: 5 } },
+            agent.model ? h(ModelLogo, { route: agent.model }) : null, agent.name || '角色待确认'),
           h('span', { style: { ...small, flexShrink: 0 } }, COLLAB_STATUS[agent.status] ?? '状态待确认')),
         h('div', { style: { ...small, marginTop: 4, overflowWrap: 'anywhere' } },
           agent.model || (['running', 'pending'].includes(agent.status) ? '等待模型信息' : '宿主未提供模型信息')),

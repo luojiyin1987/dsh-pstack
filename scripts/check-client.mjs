@@ -147,7 +147,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
         ? { ok: true, group: JSON.parse(JSON.stringify(host.collaboration ?? null)) }
         : String(url).includes('/audit') ? { ok: true, audit: JSON.parse(JSON.stringify(host.audit ?? null)) }
         : String(url).includes('/mode')
-        ? { ok: true, mode: host.mode ?? '', known: host.mode !== undefined, asked: 'fixture', onRecord: [] }
+        ? { ok: true, mode: host.mode ?? '', known: host.mode !== undefined, execution: host.execution ?? null, asked: 'fixture', onRecord: [] }
         : String(url).includes('/models')
         ? {
           ok: true,
@@ -207,6 +207,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
 }
 
 const failures = []
+let executionPreview
 const { seats, registrations, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
@@ -400,6 +401,32 @@ if (card !== undefined) {
   }
 }
 
+// Execution marks follow actual workers, not configured/prepared routes.
+{
+  const host = { mode: 'on', execution: { coordinator: 'deepseek/flash', participants: [
+    { id: 'coder', route: 'openai/gpt-6.1-sol', label: '执行代理' },
+    { id: 'reviewer', route: '', label: '研究评审' },
+  ] } }
+  const instance = loadClient({ host }), mark = instance.seats['dsh-pstack-mode-mark']
+  const props = { sessionId: 'actual-workers', input: { draft: '' } }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  instance.render(mark, props); await instance.settle()
+  let tree = instance.render(mark, props), json = JSON.stringify(tree)
+  executionPreview = tree
+  for (const text of ['协调 · flash', '执行代理 · gpt-6.1-sol', '研究评审 · 等待模型信息']) if (!json.includes(text)) failures.push(`missing live execution label: ${text}`)
+  const logos = nodes(tree).filter(node => node.type?.name === 'ModelLogo').map(node => node.type(node.props))
+  if (!logos.some(node => node.props['aria-label'] === 'openai/gpt-6.1-sol 模型标识' && node.children.includes('GPT'))) failures.push('actual GPT worker has no model mark')
+  if (!logos.some(node => node.props['aria-label'] === '等待实际模型信息' && node.children.includes('…'))) failures.push('pending worker fabricated a model identity')
+  host.execution = { coordinator: 'deepseek/flash', participants: [] }
+  instance.poll(); await instance.settle()
+  tree = instance.render(mark, props)
+  if (JSON.stringify(tree).includes('gpt-6.1-sol')) failures.push('completed worker remained in the active execution mark')
+  host.mode = 'off'
+  instance.poll(); await instance.settle()
+  if (instance.render(mark, props) !== null) failures.push('execution mark survived pstack-off')
+  instance.unmount()
+}
+
 // The installed shell passes InputZone snapshots, including the claimed token.
 {
   const host = {}
@@ -469,7 +496,9 @@ if (card !== undefined) {
   if (participants?.props?.style?.gridAutoFlow !== 'column') failures.push('participants do not share a horizontal container')
   for (const [index, participant] of (participants?.children ?? []).entries()) {
     const agent = host.collaboration.agents[index]
-    if (participant.children[0]?.children[0]?.children[0] !== agent.name) failures.push('participant title is not its actual role name')
+    const heading = participant.children[0]?.children[0]
+    if (heading?.children.filter(child => typeof child === 'string').join('') !== agent.name) failures.push('participant title is not its actual role name')
+    if (agent.model && !heading?.children.some(child => child?.type?.name === 'ModelLogo' && child.props.route === agent.model)) failures.push('participant model mark does not match the actual model')
     if (participant.children[1]?.children.join('') !== agent.model) failures.push('participant model line includes content other than its model')
     if (participant.props['aria-label'] !== agent.name) failures.push('participant accessible label does not identify its role')
   }
@@ -498,6 +527,7 @@ if (card !== undefined) {
       if (node === null || node === undefined || typeof node === 'boolean') return ''
       if (Array.isArray(node)) return node.map(html).join('')
       if (typeof node !== 'object') return escape(node)
+      if (typeof node.type === 'function') return html(node.type(node.props))
       const attrs = Object.entries(node.props ?? {}).filter(([key, value]) => !['key', 'children'].includes(key) && value !== undefined)
         .map(([key, value]) => key === 'style'
           ? `style="${escape(Object.entries(value).filter(([, entry]) => entry !== undefined).map(([property, entry]) =>
@@ -507,7 +537,7 @@ if (card !== undefined) {
     }
     writeFileSync(previewPath, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>pstack 协作面板展示验证</title>
       <style>:root{color-scheme:dark;--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#a5a5a5;--dsw-alias-border-l1:#383838;--dsw-alias-brand-primary:#a8caff}*{box-sizing:border-box}body{margin:0;background:#171717;color:#eee;font:14px system-ui,sans-serif}main{max-width:1000px;padding:28px 20px;margin:auto}p{line-height:1.7}small{color:#a5a5a5}</style>
-      <main><small>演示数据 · 使用实际组件的渲染快照验证布局</small><p>任务开始：并行检查接口方案，三位参与者分别检查实现边界、数据结构和兼容性。</p>${html(tree)}<p>结果交付：整合选定方案，完成验证后结束本轮协作。</p></main></html>`)
+      <main><small>演示数据 · 使用实际组件的渲染快照验证布局</small><p>当前执行：</p>${html(executionPreview)}<p>任务开始：并行检查接口方案，三位参与者分别检查实现边界、数据结构和兼容性。</p>${html(tree)}<p>结果交付：整合选定方案，完成验证后结束本轮协作。</p></main></html>`)
   }
   // A session switch must not show the previous conversation's columns while loading.
   const switched = instance.render(panel, { ...props, sessionId: 'other-session' })

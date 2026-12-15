@@ -24,3 +24,5 @@ An empty pool means deliberate inheritance. A nonempty pool with no eligible can
 ## Report evidence
 
 Keep configured routes, preflight eligibility and actual participants separate. `spawnVerified` observes child output; current-task write evidence and independent verification are separate checks. A fallback reason records degradation, never permission or successful execution. Closeout reports actual routes, errors and the concrete substitute.
+
+When a coding binding differs from the conversation model, the main agent coordinates and delegates actual implementation through `pstack_subagent` with that binding and `access: "workspace-write"`. Direct parent native file writes are denied before execution (the decision log is exempt). Matching model, deliberate inheritance or an explicit recorded `fallbackReason` allows parent implementation. Shell/opaque writes retain the existing attribution and closeout checks; this routing guard is not a sandbox. The execution display uses observed request or output routes, never prepared/configured routes as proof of participation.

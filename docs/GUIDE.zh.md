@@ -131,3 +131,9 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 ## 维护与限制
 
 运行 `npm run check` 检查资源、链接、决策日志、浏览器渲染和测试。维护命令见 [开发说明](DEVELOPMENT.md)，宿主协议与验证边界见 [兼容性说明](COMPATIBILITY.md)。上游指南与资源的保留不代表 DSH 支持上游的所有自动化能力，具体替代见 [移植映射](../assets/references/dsh-mapping.md)。
+
+### 当前执行模型
+
+输入框旁的 pstack 标识显示协调模型及当前执行子代理的模型名称标识（GPT、DS 等本地文字图标，并非官方品牌图案）；并行代理分别显示，讨论列也显示模型标识。只有宿主实际请求或输出事件确认后才显示模型，尚未启动显示“等待模型信息”，结束或退出后移除。独立 CLI 验证显示 CLI 标识，不推断它内部使用的模型。
+
+角色配置不会直接切换会话模型。编码角色与当前会话模型不同时，主 Agent 负责协调，通过 `pstack_subagent`、对应 `binding` 和 `access=workspace-write` 委派实施；直接调用原生文件写工具会被提前拒绝。决策日志写入不受此限制。跟随会话、模型一致或明确记录了 `fallbackReason` 时允许主 Agent 实施。Shell/间接写入继续执行原有取证和收尾审计，该检查不等同于沙箱隔离。
