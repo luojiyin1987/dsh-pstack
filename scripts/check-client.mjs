@@ -132,6 +132,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
   const reactDom = { createPortal: node => node }
   const sandbox = {
     window: {
+      getComputedStyle: node => node.computedStyle ?? { display: 'block' },
       __ModuleLoader__: { load: ({ id, factory }) => {
         if (id !== PACKAGE_NAME) throw new Error(`Client module ${id} does not match installed package ${PACKAGE_NAME}`)
         sandbox.loaded = factory((name) => (name === 'react' ? react : name === 'react-dom' ? reactDom : {}))
@@ -582,6 +583,35 @@ if (card !== undefined) {
   if (instance.timerCount() !== 0) failures.push('unmount left an avatar hover timer')
 }
 
+// Budget only the plugin's own width; the surrounding controls remain untouched.
+{
+  const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']
+  const props = { sessionId: 'mode-width', input: { draft: '/pstack' } }
+  let right = 800, peerWidth = 100, visible = true
+  const group = { computedStyle: Object.freeze({ display: 'flex' }), parentElement: null, contains: () => true }
+  const peer = { computedStyle: Object.freeze({ get display() { return visible ? 'flex' : 'none' }, marginLeft: '999px' }),
+    style: Object.freeze({ marginLeft: 'auto' }), contains: () => false, getBoundingClientRect: () => ({ width: peerWidth }) }
+  const row = { computedStyle: Object.freeze({ display: 'flex', paddingRight: '8px', columnGap: '12px' }),
+    children: [group, peer], parentElement: null, getBoundingClientRect: () => ({ right }) }
+  group.parentElement = row
+  const node = { isConnected: true, parentElement: group, getBoundingClientRect: () => ({ left: 200 }) }
+  let tree = instance.render(mark, props)
+  tree.props.ref(node); instance.render(mark, props); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 480 || tree.props.style.flexWrap !== 'nowrap' || tree.props.style.overflow !== 'hidden') failures.push('mode width does not consume just the remaining single-line allocation')
+  const marquee = tree.children.find(child => child?.type?.name === 'ModelName')
+  if (!marquee?.props.content || marquee.props.content.props['data-pstack-execution-line'] !== '') failures.push('execution details are not in the measured marquee')
+  if (marquee?.props.content.children.some(child => child?.props?.onMouseEnter)) failures.push('avatar moved into the scrolling area')
+  if (tree.children.filter(child => child?.type === 'style').some(child => child.children.join('').includes('[data-composer-card]'))) failures.push('mode line adds constraints to host layout')
+  right = 500; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 180) failures.push('mode width did not shrink after a resize')
+  peerWidth = 140; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 140 || peer.style.marginLeft !== 'auto') failures.push('mode width failed to reserve changed controls without styling them')
+  visible = false; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
+  if (tree.props.style.width !== 292) failures.push('a hidden control still consumes mode width')
+  instance.unmount()
+  if (!instance.observers.every(observer => observer.disconnected)) failures.push('mode line leaked its width observer')
+}
+
 // Execution marks follow actual workers, not configured/prepared routes.
 {
   const host = { mode: 'on', execution: { coordinator: 'deepseek/flash', participants: [
@@ -590,7 +620,7 @@ if (card !== undefined) {
   ] } }
   const instance = loadClient({ host }), mark = instance.seats['dsh-pstack-mode-mark']
   const props = { sessionId: 'actual-workers', input: { draft: '' } }
-  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes), ...nodes(node.props?.content)]
   instance.render(mark, props); await instance.settle()
   let tree = instance.render(mark, props), json = JSON.stringify(tree)
   executionPreview = tree

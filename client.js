@@ -308,7 +308,7 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: reduce) { .pstack-model-name-scroll { animation: none; } }
     `
 
-    function ModelName({ label, route }) {
+    function ModelName({ label, route, content }) {
       const [node, setNode] = React.useState(null)
       const [distance, setDistance] = React.useState(0)
       React.useEffect(() => {
@@ -325,7 +325,7 @@ window.__ModuleLoader__.load({
       return h('span', { ref: setNode, className: 'pstack-model-name', title: route,
         style: { flex: 1, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' } },
       h('span', { className: distance > 0 ? 'pstack-model-name-scroll' : undefined,
-        style: { display: 'inline-block', '--pstack-name-offset': `-${distance}px`, '--pstack-name-duration': `${Math.max(4, distance / 24)}s` } }, label))
+        style: { display: 'inline-block', '--pstack-name-offset': `-${distance}px`, '--pstack-name-duration': `${Math.max(4, distance / 24)}s` } }, content ?? label))
     }
 
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
@@ -1029,6 +1029,40 @@ window.__ModuleLoader__.load({
           ? true
           : gate === 'always'
       const working = busy || (execution?.participants?.length ?? 0) > 0
+      const [modeNode, setModeNode] = React.useState(null)
+      const [modeWidth, setModeWidth] = React.useState(0)
+      const layoutEffect = React.useLayoutEffect ?? React.useEffect
+      layoutEffect(() => {
+        if (!modeNode) return
+        const style = node => window.getComputedStyle(node)
+        const number = value => parseFloat(value) || 0
+        const flexParent = node => {
+          for (; node; node = node.parentElement) if (['flex', 'inline-flex'].includes(style(node).display)) return node
+          return null
+        }
+        const group = flexParent(modeNode.parentElement), row = flexParent(group?.parentElement)
+        const frame = row ?? group ?? modeNode.parentElement
+        if (!frame) return
+        const peers = row ? [...row.children].filter(node => !node.contains(modeNode)) : []
+        let alive = true
+        const measure = () => {
+          if (!alive || modeNode.isConnected === false) return
+          const frameStyle = style(frame), groupStyle = group && row ? style(group) : null
+          const visiblePeers = peers.filter(node => style(node).display !== 'none')
+          // Auto margins consume unused space; they are not reserved controls.
+          const reserved = visiblePeers.reduce((total, node) => total + node.getBoundingClientRect().width, 0)
+            + number(frameStyle.columnGap) * visiblePeers.length
+          const edge = frame.getBoundingClientRect().right - number(frameStyle.paddingRight) - number(frameStyle.borderRightWidth)
+          const inset = groupStyle ? number(groupStyle.paddingRight) + number(groupStyle.borderRightWidth) : 0
+          // Read the surrounding allocation, but size only our own element.
+          setModeWidth(Math.max(0, Math.floor(edge - modeNode.getBoundingClientRect().left - reserved - inset)))
+        }
+        measure()
+        const observer = new ResizeObserver(measure)
+        for (const node of new Set([frame, group, ...peers].filter(Boolean))) observer.observe(node)
+        document.fonts?.ready.then(measure)
+        return () => { alive = false; observer.disconnect() }
+      }, [modeNode])
       const [avatarPreview, setAvatarPreview] = React.useState(null)
       const [avatarHover] = React.useState({ timer: null, node: null, inside: false })
       const hideAvatar = () => {
@@ -1082,8 +1116,12 @@ window.__ModuleLoader__.load({
         style: { width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0, display: 'block' } })) : null
       return h('div', {
         title: '/pstack：多模型协作',
-        style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
+        'data-pstack-mode-mark': '',
+        ref: setModeNode,
+        style: { display: 'flex', flex: '0 1 auto', width: modeWidth, minWidth: 0, maxWidth: '100%', overflow: 'hidden',
+          flexWrap: 'nowrap', whiteSpace: 'nowrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
+      h('span', { style: { display: 'inline-flex', flexShrink: 0, whiteSpace: 'nowrap', alignItems: 'center', gap: 6 } },
       h('span', { title: '', onMouseEnter: showAvatarLater, onMouseLeave: hideAvatar,
         style: { display: 'inline-flex', width: 18, height: 18, flexShrink: 0 } }, h('img', {
         key: 'face',
@@ -1091,13 +1129,17 @@ window.__ModuleLoader__.load({
         alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       })),
-      working ? '执行中' : '空闲中',
-      execution?.coordinator ? h('span', { title: execution.coordinator }, `协调 · ${execution.coordinator.split('/').slice(1).join('/')}`) : null,
+      working ? '执行中' : '空闲中'),
+      h(ModelName, { label: [execution?.coordinator ?? '', ...(execution?.participants ?? []).map(agent => `${agent.id}:${agent.label}:${agent.route}`)].join('|'),
+        route: [execution?.coordinator ? `协调 · ${execution.coordinator}` : '', ...(execution?.participants ?? []).map(agent => `${agent.label} · ${agent.route || '等待模型信息'}`)].filter(Boolean).join('；'),
+        content: h('span', { 'data-pstack-execution-line': '', style: { display: 'inline-flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' } },
+      execution?.coordinator ? h('span', { title: execution.coordinator, style: { flexShrink: 0 } }, `协调 · ${execution.coordinator.split('/').slice(1).join('/')}`) : null,
       ...(execution?.participants ?? []).map(agent => h('span', { key: agent.id, title: agent.route || '等待实际模型信息',
-        style: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 } },
+        style: { display: 'inline-flex', flexShrink: 0, alignItems: 'center', gap: 4 } },
         h(ModelLogo, { route: agent.route }),
-        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`)),
-      preview && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(preview, document.body) : preview)
+        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`))) }),
+      preview && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(preview, document.body) : preview,
+      h('style', null, MODEL_NAME_CSS))
     }
 
     const COLLAB_STATUS = {
