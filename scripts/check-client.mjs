@@ -551,7 +551,9 @@ if (card !== undefined) {
   instance.advanceTime(1)
   let popup = preview()
   if (!popup || popup.props.style.width !== 200 || popup.props.style.position !== 'fixed' || popup.props.style.pointerEvents !== 'none') failures.push('5-second avatar preview is missing or can capture the pointer')
-  if (popup?.props.style.left !== 8 || popup.props.style.top >= 500 || popup.children[0].props.src !== icon().children[0].props.src) failures.push('avatar preview uses the wrong animation or leaves the viewport')
+  if (popup?.props.style.left !== 8 || popup.props.style.top >= 500) failures.push('avatar preview leaves the viewport')
+  if (popup?.children[0].props.src !== '/api/dsh-pstack/avatar-original.gif' || popup.children[0].props.src === icon().children[0].props.src
+    || popup.children[0].props.style.objectFit !== 'contain' || popup.children[0].props.style.borderRadius !== 0) failures.push('avatar preview does not use the uncropped original GIF')
   icon().props.onMouseLeave()
   if (preview()) failures.push('avatar preview did not disappear immediately on icon leave')
   icon().props.onMouseEnter({ currentTarget: target })

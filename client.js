@@ -1077,8 +1077,8 @@ window.__ModuleLoader__.load({
           zIndex: 2147483647, pointerEvents: 'none', borderRadius: 14,
           background: 'var(--dsw-alias-background-primary, #202020)',
           border: '1px solid var(--dsw-alias-border-l1, #444)', boxShadow: '0 8px 32px rgba(0,0,0,.35)' },
-      }, h('img', { src: AVATAR, alt: 'pstack 执行中动画预览',
-        style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' } })) : null
+      }, h('img', { src: `${BASE}/avatar-original.gif`, alt: 'pstack 原图动画预览',
+        style: { width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0, display: 'block' } })) : null
       return h('div', {
         title: '/pstack：多模型协作',
         style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },

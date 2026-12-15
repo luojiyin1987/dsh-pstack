@@ -24,7 +24,7 @@ try {
   const packed = report[0]
   const paths = new Set(packed.files.map(file => file.path))
   for (const required of ['index.js', 'client.js', 'dsh-plugin.json', 'cordis.patch.yml',
-    'icon.svg', 'assets/registry.json', 'LICENSE', 'NOTICE', 'LICENSES/pstack-MIT.txt',
+    'icon.svg', 'assets/registry.json', 'assets/avatar/lauren-tan-original.gif', 'LICENSE', 'NOTICE', 'LICENSES/pstack-MIT.txt',
     'locale/en.json', 'locale/zh.json', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
     assert.ok(paths.has(required), `missing package file: ${required}`)
   }
