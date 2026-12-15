@@ -109,6 +109,21 @@ test('fold records descriptor labels, catalog labels and unknown routes', () => 
   assert.equal(totalsOfBuckets(unknown.byRoute.get('unknown')).totalTokens, 5)
 })
 
+test('fold records catalog spawn turns and stops attributing after turn end', () => {
+  const accumulator = createUsageAccumulator()
+  const events = [
+    { seq: 0, type: 'turn/start', data: { turn: 7 } },
+    { seq: 1, type: 'subagent/catalog', data: { childId: 'child-7', label: 'round worker' } },
+    message(2, 7, 1, usage(9, 1)),
+    { seq: 3, type: 'turn/end', data: { turn: 7 } },
+    { seq: 4, type: 'subagent/catalog', data: { childId: 'after-end' } },
+  ]
+  for (const event of events) applyUsageEvent(accumulator, event)
+  assert.equal(accumulator.catalogTurn.get('child-7'), 7)
+  assert.equal(accumulator.catalogTurn.has('after-end'), false)
+  assert.equal(totalsOfBuckets(accumulator.byTurn.get(7).get('unknown')).totalTokens, 10)
+})
+
 function makeTree() {
   const rootEvents = [
     { seq: 0, type: 'request/header', data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } } } },
@@ -189,7 +204,13 @@ test('collectConversationUsage sums the root and subagent subtree and ignores si
   assert.deepEqual(result.sessions.map(entry => entry.id), ['root', 'child', 'grandchild'])
   assert.equal(result.sessions.find(entry => entry.id === 'root').label, 'Root conversation')
   assert.equal(result.sessions.find(entry => entry.id === 'child').label, 'Worker A')
+  assert.equal(result.sessions.find(entry => entry.id === 'root').turn, null)
+  assert.equal(result.sessions.find(entry => entry.id === 'child').turn, 1)
+  assert.equal(result.sessions.find(entry => entry.id === 'grandchild').turn, 1)
   assert.equal(result.totals.totalTokens, 110 + 65 + 22)
+  assert.deepEqual(result.turns.map(entry => [entry.turn, entry.totalTokens, entry.sessionIds]), [
+    [1, 197, ['child', 'grandchild']],
+  ])
   assert.deepEqual(result.routes.map(route => [route.route, route.totalTokens]), [
     ['deepseek-official/deepseek-flash', 132],
     ['openai/gpt-6.1-sol', 65],
@@ -255,8 +276,19 @@ test('config route exposes session usage and degrades cleanly', async () => {
   assert.equal(ok.status, 200)
   assert.equal(ok.body.ok, true)
   assert.equal(ok.body.sessionCount, 3)
+  assert.equal(ok.body.pstack, false)
   const method = await invoke(route.handler, '/api/dsh-pstack/usage?session=root', 'POST')
   assert.equal(method.status, 405)
+
+  const always = {}
+  const alwaysCtx = {
+    effect: () => {},
+    get: name => name === 'webServer' ? { register(spec) { always.handler = spec.handler } } : name === 'sessionQuery' ? query : undefined,
+  }
+  registerConfigRoute(alwaysCtx, normalizeConfig({ collaboration: 'always' }))
+  const alwaysOk = await invoke(always.handler, '/api/dsh-pstack/usage?session=root', 'GET')
+  assert.equal(alwaysOk.status, 200)
+  assert.equal(alwaysOk.body.pstack, true)
 
   const noQuery = {}
   const noQueryCtx = { effect: () => {}, get: name => name === 'webServer' ? { register(spec) { noQuery.handler = spec.handler } } : undefined }

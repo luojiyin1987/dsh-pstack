@@ -28,6 +28,10 @@ window.__ModuleLoader__.load({
 
     const ROUTE = '/api/dsh-pstack/config'
     const BASE = '/api/dsh-pstack'
+    // DSH renders built-in per-turn usage outside slots, inside the footer endInfo span.
+    // Hide it only when data-pstack-usage-wrap="turn" shares the same [data-turn-tail];
+    // non-pstack turns and turns without usage data keep the built-in pill.
+    const TURN_USAGE_MERGE_CSS = '[data-turn-tail]:has([data-pstack-usage-wrap="turn"]) [data-clock="end"] > span:last-child > span:has(> button[aria-haspopup="dialog"]:not([data-pstack-usage-trigger])) { display: none !important; }'
 
     const ROLES = [
       { key: 'feature-refactoring', label: '开发重构', hint: '改代码与结构', shape: 'single' },
@@ -1289,63 +1293,107 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function latestAssistantMessageId(snapshot) {
-      if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes || typeof snapshot.nodes.get !== 'function') return undefined
+    function turnForMessage(snapshot, messageId) {
+      if (typeof messageId !== 'string' || messageId === '') return null
+      if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes || typeof snapshot.nodes.get !== 'function') return null
       for (let index = snapshot.order.length - 1; index >= 0; index--) {
         const node = snapshot.nodes.get(snapshot.order[index])
         if (node?.kind !== 'turn-tail') continue
-        const messageId = node.data?.closing?.finalNode?.messageId
-        return typeof messageId === 'string' && messageId !== '' ? messageId : undefined
+        const tail = node.data
+        if (tail?.closing?.finalNode?.messageId !== messageId) continue
+        return typeof tail.turn === 'number' && Number.isFinite(tail.turn) ? tail.turn : null
       }
-      return undefined
+      return null
+    }
+
+    const usageStores = new Map()
+
+    function usageStoreFor(sessionId) {
+      let store = usageStores.get(sessionId)
+      if (store !== undefined) return store
+      store = { data: null, error: '', listeners: new Set(), running: false, timer: null, generation: 0 }
+      usageStores.set(sessionId, store)
+      return store
+    }
+
+    function publishUsage(store) {
+      for (const listener of [...store.listeners]) listener()
+    }
+
+    function fetchUsage(store, sessionId, generation) {
+      const load = async () => {
+        if (!store.running || store.generation !== generation) return
+        try {
+          const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(10000)
+            : undefined
+          const response = await fetch(`${BASE}/usage?session=${encodeURIComponent(sessionId)}`, {
+            credentials: 'same-origin',
+            signal,
+          })
+          const body = await response.json().catch(() => null)
+          if (!store.running || store.generation !== generation) return
+          if (response.ok && body?.ok) {
+            store.data = { ...body, sourceSessionId: sessionId }
+            store.error = ''
+          } else {
+            store.error = body?.reason || `HTTP ${response.status}`
+          }
+        } catch (loadError) {
+          if (store.running && store.generation === generation) store.error = String(loadError?.message ?? loadError)
+        } finally {
+          if (store.running && store.generation === generation) {
+            publishUsage(store)
+            store.timer = setTimeout(load, 2000)
+          }
+        }
+      }
+      load()
+    }
+
+    function startUsage(sessionId) {
+      const store = usageStoreFor(sessionId)
+      if (store.running) return
+      store.running = true
+      store.generation += 1
+      fetchUsage(store, sessionId, store.generation)
+    }
+
+    function stopUsage(sessionId) {
+      const store = usageStores.get(sessionId)
+      if (store === undefined) return
+      store.running = false
+      store.generation += 1
+      if (store.timer !== null) {
+        clearTimeout(store.timer)
+        store.timer = null
+      }
+    }
+
+    function useConversationUsage(sessionId) {
+      const key = typeof sessionId === 'string' && sessionId !== '' ? sessionId : ''
+      const [, setRevision] = React.useState(0)
+      React.useEffect(() => {
+        if (key === '') return undefined
+        const store = usageStoreFor(key)
+        const listener = () => setRevision(value => value + 1)
+        store.listeners.add(listener)
+        startUsage(key)
+        return () => {
+          store.listeners.delete(listener)
+          if (store.listeners.size === 0) stopUsage(key)
+        }
+      }, [key])
+      const store = key === '' ? null : usageStoreFor(key)
+      const data = store?.data && store.data.sourceSessionId === key ? store.data : null
+      return { data, error: store?.error ?? '' }
     }
 
     function ConversationUsagePill(props) {
       const projected = typeof props.useProjection === 'function' ? props.useProjection('tokenUsage') : undefined
-      const isLatest = typeof props.useChat === 'function'
-        ? props.useChat(snapshot => latestAssistantMessageId(snapshot) === props.messageId)
-        : true
-      const [data, setData] = React.useState(null)
-      const [error, setError] = React.useState('')
-      const [open, setOpen] = React.useState(false)
       const sessionId = props.sessionId
-
-      React.useEffect(() => {
-        if (!isLatest || typeof sessionId !== 'string' || sessionId === '') {
-          setData(null)
-          setError('')
-          return undefined
-        }
-        let alive = true
-        let timer
-        setData(null)
-        setError('')
-        const load = async () => {
-          try {
-            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-              ? AbortSignal.timeout(10000)
-              : undefined
-            const response = await fetch(`${BASE}/usage?session=${encodeURIComponent(sessionId)}`, {
-              credentials: 'same-origin',
-              signal,
-            })
-            const body = await response.json().catch(() => null)
-            if (!alive) return
-            if (response.ok && body?.ok) {
-              setData({ ...body, sourceSessionId: sessionId })
-              setError('')
-            } else {
-              setError(body?.reason || `HTTP ${response.status}`)
-            }
-          } catch (loadError) {
-            if (alive) setError(String(loadError?.message ?? loadError))
-          } finally {
-            if (alive) timer = setTimeout(load, 2000)
-          }
-        }
-        load()
-        return () => { alive = false; clearTimeout(timer) }
-      }, [isLatest, sessionId])
+      const { data, error } = useConversationUsage(sessionId)
+      const [open, setOpen] = React.useState(false)
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -1359,15 +1407,14 @@ window.__ModuleLoader__.load({
       const apiTotals = currentData?.totals && Number.isFinite(currentData.totals.totalTokens) ? currentData.totals : null
       const isFallback = apiTotals === null
       const totals = apiTotals ?? fallbackTotals(projected)
-      if (!isLatest) return null
       if (!totals || totals.totalTokens <= 0) return null
 
       const pillText = isFallback
         ? `当前会话 ${formatCompactTokens(totals.totalTokens)} tok`
-        : `pstack总用量 ${formatCompactTokens(totals.totalTokens)} tok · 缓存命中 ${formatPercent(totals.cacheHitPercent)}`
+        : `${formatCompactTokens(totals.totalTokens)} tok · 缓存命中 ${formatPercent(totals.cacheHitPercent)}`
       const title = isFallback ? '全量统计暂不可用，仅显示当前会话 Token 用量' : '查看本次对话全部模型与子代理的 Token 用量'
       const icon = h('svg', {
-        width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
         strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
         style: { flex: 'none' },
       },
@@ -1382,15 +1429,15 @@ window.__ModuleLoader__.load({
         'aria-expanded': open,
         onClick: () => setOpen(value => !value),
         style: {
-          display: 'inline-flex', alignItems: 'center', gap: 4, boxSizing: 'border-box',
+          display: 'inline-flex', alignItems: 'center', gap: 6, boxSizing: 'border-box',
           height: 'calc(28px + var(--dsh-content-font-delta, 0px))',
-          maxWidth: '100%', padding: '4px 6px', border: 'none',
+          maxWidth: '100%', padding: '1px 8px', border: 'none',
           borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent',
           color: open ? 'var(--dsw-alias-label-secondary, #666)' : 'var(--dsw-alias-label-tertiary, #888)',
           fontFamily: 'inherit', fontWeight: 'inherit',
           fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
           fontVariantNumeric: 'tabular-nums',
-          lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+          lineHeight: 'calc(20px + var(--dsh-content-font-delta-secondary, 0px))',
           whiteSpace: 'nowrap', cursor: 'pointer',
         },
       }, icon, h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, pillText))
@@ -1484,9 +1531,160 @@ window.__ModuleLoader__.load({
       return h('span', { style: { display: 'inline-flex', alignItems: 'center' } }, pill, renderedPanel)
     }
 
+    function TurnUsagePill(props) {
+      const turn = typeof props.useChat === 'function'
+        ? props.useChat(snapshot => turnForMessage(snapshot, props.messageId))
+        : null
+      const sessionId = props.sessionId
+      const { data } = useConversationUsage(sessionId)
+      const [open, setOpen] = React.useState(false)
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onKey = event => { if (event.key === 'Escape') setOpen(false) }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [open])
+
+      const currentData = data && data.sourceSessionId === sessionId ? data : null
+      const turnData = currentData?.pstack === true && Number.isFinite(turn) && Array.isArray(currentData.turns)
+        ? currentData.turns.find(entry => entry.turn === turn)
+        : null
+      if (!turnData || !Number.isFinite(turnData.totalTokens) || turnData.totalTokens <= 0) return null
+
+      const pillText = `本轮 ${formatCompactTokens(turnData.totalTokens)} tok · 缓存命中 ${formatPercent(turnData.cacheHitPercent)}`
+      const title = '查看本轮对话全部模型与子代理的 Token 用量'
+      const icon = h('svg', {
+        width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+        style: { flex: 'none' },
+      },
+      h('ellipse', { cx: 12, cy: 5, rx: 9, ry: 3 }),
+      h('path', { d: 'M3 5v14a9 3 0 0 0 18 0V5' }),
+      h('path', { d: 'M3 12a9 3 0 0 0 18 0' }))
+      const pill = h('button', {
+        type: 'button',
+        title,
+        'data-pstack-usage-trigger': 'turn',
+        'aria-label': title,
+        'aria-haspopup': 'dialog',
+        'aria-expanded': open,
+        onClick: () => setOpen(value => !value),
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 4, boxSizing: 'border-box',
+          height: 'calc(28px + var(--dsh-content-font-delta, 0px))',
+          maxWidth: '100%', padding: '4px 6px', border: 'none',
+          borderRadius: 'var(--dsw-radius-sm, 6px)', background: 'transparent',
+          color: open ? 'var(--dsw-alias-label-secondary, #666)' : 'var(--dsw-alias-label-tertiary, #888)',
+          fontFamily: 'inherit', fontWeight: 'inherit',
+          fontSize: 'calc(var(--dsh-content-font-size-secondary, 13px) - 2px)',
+          fontVariantNumeric: 'tabular-nums',
+          lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+          whiteSpace: 'nowrap', cursor: 'pointer',
+        },
+      }, icon, h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, pillText))
+
+      let panel = null
+      if (open) {
+        const row = (label, value, key) => h('div', { key, style: { display: 'contents' } },
+          h('dt', { style: { color: 'var(--dsw-alias-label-tertiary, #888)' } }, label),
+          h('dd', { style: { margin: 0, textAlign: 'right', color: 'var(--dsw-alias-label-secondary, #555)', fontVariantNumeric: 'tabular-nums' } }, value))
+        const sectionTitle = text => h('div', {
+          style: {
+            margin: '14px 0 6px', paddingTop: 10, borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.25))',
+            color: 'var(--dsw-alias-label-primary, #222)', fontWeight: 500, fontSize: 12,
+          },
+        }, text)
+        const stats = h('dl', { style: { display: 'grid', gridTemplateColumns: 'minmax(88px, auto) minmax(0, 1fr)', gap: '6px 16px', margin: 0 } },
+          row('总计', `${formatExactTokens(turnData.totalTokens)} tokens`, 'total'),
+          row('缓存命中', formatPercent(turnData.cacheHitPercent), 'hit'),
+          row('输入（未缓存）', formatExactTokens(turnData.uncachedInputTokens), 'input'),
+          row('缓存读取', formatExactTokens(turnData.cacheReadTokens), 'read'),
+          row('缓存写入', formatExactTokens(turnData.cacheWriteTokens), 'write'),
+          row('输出', formatExactTokens(turnData.outputTokens), 'output'))
+
+        const routes = Array.isArray(turnData.routes) ? turnData.routes : []
+        const routeNodes = routes.length === 0
+          ? [h('div', { key: 'none', style: { color: 'var(--dsw-alias-label-tertiary, #888)' } }, '暂无模型用量')]
+          : routes.map(route => h('div', { key: route.route, style: { padding: '4px 0' } },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 16, color: 'var(--dsw-alias-label-primary, #222)' } },
+              h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } }, route.route === 'unknown' ? '未标注模型' : route.route),
+              h('span', { style: { flex: 'none', fontVariantNumeric: 'tabular-nums' } }, `${formatCompactTokens(route.totalTokens)} tokens`)),
+            h('div', { style: { color: 'var(--dsw-alias-label-tertiary, #888)', lineHeight: '17px', fontSize: 11 } },
+              `输入 ${formatExactTokens(route.uncachedInputTokens)} · 缓存读 ${formatExactTokens(route.cacheReadTokens)} · 缓存写 ${formatExactTokens(route.cacheWriteTokens)} · 输出 ${formatExactTokens(route.outputTokens)} · 命中 ${formatPercent(route.cacheHitPercent)}`)))
+
+        const sessionIds = new Set(Array.isArray(turnData.sessionIds) ? turnData.sessionIds : [])
+        const sessions = Array.isArray(currentData.sessions)
+          ? currentData.sessions.filter(entry => sessionIds.has(entry.id) && entry.totalTokens > 0)
+          : []
+        const sessionNodes = sessions.length === 0
+          ? [h('div', { key: 'none', style: { color: 'var(--dsw-alias-label-tertiary, #888)' } }, '本轮无子代理用量')]
+          : sessions.map(entry => h('div', { key: entry.id, style: { padding: '4px 0' } },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 16, color: 'var(--dsw-alias-label-primary, #222)' } },
+              h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } },
+                `子代理 · ${entry.label || entry.id.slice(0, 8)}`),
+              h('span', { style: { flex: 'none', fontVariantNumeric: 'tabular-nums' } }, `${formatCompactTokens(entry.totalTokens)} tokens`)),
+            h('div', { style: { color: 'var(--dsw-alias-label-tertiary, #888)', lineHeight: '17px', fontSize: 11 } },
+              `${(entry.routes ?? []).map(route => route.route === 'unknown' ? '未标注模型' : route.route).join(' · ') || '—'} · 命中 ${formatPercent(entry.cacheHitPercent)}`)))
+
+        panel = h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 1100, display: 'flex', alignItems: 'flex-end',
+            justifyContent: 'center', padding: '12px 12px 88px',
+          },
+          onClick: () => setOpen(false),
+        },
+        h('div', { style: { position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.16)' } }),
+        h('div', {
+          role: 'dialog', 'aria-label': '本轮 Token 用量', 'aria-modal': 'false',
+          onClick: event => event.stopPropagation(),
+          style: {
+            position: 'relative', width: 'min(560px, calc(100vw - 24px))', maxHeight: 'min(72vh, 680px)',
+            overflowY: 'auto', boxSizing: 'border-box', padding: 16,
+            borderRadius: 'var(--dsw-radius-lg, 12px)',
+            background: 'var(--dsw-specific-menu, var(--dsj-background-menu, #fff))',
+            color: 'var(--dsw-alias-label-secondary, #555)',
+            boxShadow: 'var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,.22))',
+            fontSize: 12, lineHeight: '18px', fontVariantNumeric: 'tabular-nums',
+          },
+        },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 16, marginBottom: 4 } },
+          h('strong', { style: { color: 'var(--dsw-alias-label-primary, #222)', fontSize: 13 } }, '本轮 Token 用量'),
+          h('span', { style: { color: 'var(--dsw-alias-label-primary, #222)', fontVariantNumeric: 'tabular-nums' } }, `${formatExactTokens(turnData.totalTokens)} tokens`)),
+        h('div', { style: { color: 'var(--dsw-alias-label-tertiary, #888)', marginBottom: 10, fontSize: 11 } }, `第 ${turn} 轮 · ${sessions.length} 个子代理`),
+        stats,
+        sectionTitle('按模型'),
+        routeNodes,
+        sectionTitle('子代理'),
+        sessionNodes))
+      }
+
+      const target = typeof document !== 'undefined' && document.body ? document.body : null
+      const renderedPanel = panel && ReactDOM && typeof ReactDOM.createPortal === 'function' && target
+        ? ReactDOM.createPortal(panel, target)
+        : panel
+      return h('span', { 'data-pstack-usage-wrap': 'turn', style: { display: 'inline-flex', alignItems: 'center' } }, pill, renderedPanel)
+    }
+
     const inject = ['slots']
 
     function apply(ctx) {
+      const installUsageMerge = () => {
+        if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function'
+          || typeof document.head.appendChild !== 'function') return undefined
+        const head = document.head
+        const style = document.createElement('style')
+        style.id = 'dsh-pstack-usage-merge'
+        style.textContent = TURN_USAGE_MERGE_CSS
+        head.appendChild(style)
+        return () => {
+          if (style.parentNode === head && typeof head.removeChild === 'function') head.removeChild(style)
+        }
+      }
+      if (typeof ctx.effect === 'function') ctx.effect(installUsageMerge)
+      else installUsageMerge()
+
       // No locale is registered, so none is claimed: a registration naming an
       // unregistered namespace is a lie the slot system may reject. And a seat
       // that throws must not take the others with it.
@@ -1516,9 +1714,12 @@ window.__ModuleLoader__.load({
       seat('conversation.input.left',
         { name: 'conversation.input.left', id: 'dsh-pstack-mode-mark', order: 0 },
         ModeMark)
+      seat('conversation.composer.dock',
+        { name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -1 },
+        ConversationUsagePill)
       seat('conversation.chat.assistant-actions',
         { name: 'conversation.chat.assistant-actions', id: 'pstack-usage', order: 30 },
-        ConversationUsagePill)
+        TurnUsagePill)
       seat('tool.call.toolview',
         { name: 'tool.call.toolview', key: 'pstack_collaboration' },
         CollaborationTool)

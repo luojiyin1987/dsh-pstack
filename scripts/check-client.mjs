@@ -76,6 +76,21 @@ const USAGE_PAYLOAD = {
       billedInputTokens: 119500, totalTokens: 124567, cacheHitPercent: 99.4,
       routes: [{ route: 'openai/gpt-6.1-sol' }] },
   ],
+  turns: [
+    {
+      turn: 1,
+      uncachedInputTokens: 1000, outputTokens: 23067, cacheReadTokens: 1000000, cacheWriteTokens: 500,
+      billedInputTokens: 1001500, totalTokens: 1234567, cacheHitPercent: 99.9,
+      routes: [
+        { route: 'deepseek-official/deepseek-flash', uncachedInputTokens: 1000, outputTokens: 20000, cacheReadTokens: 979000,
+          cacheWriteTokens: 0, billedInputTokens: 980000, totalTokens: 1000000, cacheHitPercent: 99.9 },
+        { route: 'openai/gpt-6.1-sol', uncachedInputTokens: 0, outputTokens: 3067, cacheReadTokens: 21000,
+          cacheWriteTokens: 500, billedInputTokens: 21500, totalTokens: 24567, cacheHitPercent: 97.7 },
+      ],
+      sessionIds: ['worker-a'],
+    },
+  ],
+  pstack: true,
   sessionCount: 2,
   subagentCount: 1,
   complete: true,
@@ -83,13 +98,19 @@ const USAGE_PAYLOAD = {
 }
 
 /** Load the client half against stub React and a fake slot registry. */
-function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
+function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect = false, minimalDocument = false } = {}) {
   const source = readFileSync(join(ROOT, 'client.js'), 'utf8')
   const store = []
   let hookIndex = 0
   const timers = new Map()
   let timerId = 0
   const observers = []
+  const pluginCleanups = []
+  const head = {
+    children: [],
+    appendChild(node) { this.children.push(node); node.parentNode = this },
+    removeChild(node) { this.children.splice(this.children.indexOf(node), 1); node.parentNode = null },
+  }
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useState: (initial) => {
@@ -167,7 +188,9 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
       observe() {}
       disconnect() { this.disconnected = true }
     },
-    document: { body: {} },
+    document: minimalDocument ? { body: {} } : {
+      body: {}, head, createElement: tagName => ({ tagName, textContent: '', id: '' }),
+    },
     setTimeout: callback => { timers.set(++timerId, callback); return timerId },
     clearTimeout: id => timers.delete(id),
   }
@@ -177,6 +200,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
   const seats = {}
   const registrations = []
   sandbox.loaded.apply({
+    ...(withEffect ? { effect: run => { pluginCleanups.push(run()) } } : {}),
     slots: {
       inject: (_name, callback) => callback(),
       register: (spec, component) => {
@@ -191,6 +215,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
     registrations,
     notes,
     observers,
+    styles: head.children,
+    dispose: () => { pluginCleanups.forEach(cleanup => cleanup?.()) },
     poll: () => { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(run => run()) },
     unmount: () => { store.forEach(slot => slot?.cleanup?.()); store.length = 0 },
     timerCount: () => timers.size,
@@ -207,21 +233,30 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map() } = {}) {
 }
 
 const failures = []
+for (const withEffect of [false, true]) {
+  const instance = loadClient({ withEffect })
+  if (instance.styles.length !== 1 || instance.styles[0].id !== 'dsh-pstack-usage-merge') {
+    failures.push(`usage merge style was not installed (effect=${withEffect})`)
+  }
+  instance.dispose()
+  if (withEffect && instance.styles.length !== 0) failures.push('usage merge style survived plugin disposal')
+}
+loadClient({ minimalDocument: true, withEffect: true })
 let executionPreview
 const { seats, registrations, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
-const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'pstack-usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
+const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'usage', 'pstack-usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
 for (const key of expected) {
   if (typeof seats[key] !== 'function') failures.push(`no component registered for ${key}`)
 }
 const usageRegistration = registrations.find(entry =>
   entry.spec.name === 'conversation.chat.assistant-actions' && entry.spec.id === 'pstack-usage')
 if (!usageRegistration) failures.push('no registration for the assistant-action usage cell')
-if (registrations.some(entry =>
-  entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')) {
-  failures.push('the built-in composer usage cell is still shadowed')
-}
+const composerUsageRegistration = registrations.find(entry =>
+  entry.spec.name === 'conversation.composer.dock' && entry.spec.id === 'usage')
+if (!composerUsageRegistration) failures.push('no registration for the composer usage cell')
+else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer usage cell must shadow the built-in usage pill')
 
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
   const component = seats[key]
@@ -321,8 +356,50 @@ for (const gate of ['per-task', 'always']) {
   instance.unmount()
 }
 
-// The conversation-wide usage pill lives in the assistant action row. Its
-// detail dialog must expose per-model and per-session totals.
+// The overall conversation total replaces the built-in composer usage pill.
+{
+  const instance = loadClient()
+  const usage = instance.seats['usage']
+  if (typeof usage !== 'function') {
+    failures.push('no component registered for the composer usage cell')
+  } else {
+    try {
+      const props = { sessionId: 'usage-session', useProjection: () => undefined }
+      instance.render(usage, props)
+      await instance.settle()
+      let tree = instance.render(usage, props)
+      let json = JSON.stringify(tree)
+      for (const text of ['1.2M tok', '缓存命中 99.9%']) {
+        if (!json.includes(text)) failures.push(`composer usage pill did not render ${text}`)
+      }
+      if (json.includes('pstack总用量')) failures.push('composer usage pill still says pstack总用量')
+      const find = (node, predicate, out = []) => {
+        if (!node || typeof node !== 'object') return out
+        if (predicate(node)) out.push(node)
+        for (const child of node.children ?? []) find(child, predicate, out)
+        return out
+      }
+      const button = find(tree, node => node?.type === 'button' && node?.props?.['aria-haspopup'] === 'dialog')[0]
+      if (!button) failures.push('composer usage pill has no dialog button')
+      else {
+        button.props.onClick()
+        tree = instance.render(usage, props)
+        json = JSON.stringify(tree)
+        for (const text of ['Token 用量', '1,234,567 tokens', '按模型', '按会话', 'Worker A',
+          'deepseek-official/deepseek-flash', 'openai/gpt-6.1-sol', '缓存写入', '本次对话 · 2 个会话 · 1 个子代理']) {
+          if (!json.includes(text)) failures.push(`composer usage dialog did not render ${text}`)
+        }
+        if (find(tree, node => node?.props?.role === 'dialog').length !== 1) failures.push('composer usage dialog is not rendered once')
+      }
+      instance.unmount()
+      if (instance.timerCount() !== 0) failures.push('unmount left a composer usage poll scheduled')
+    } catch (error) {
+      failures.push(`composer usage pill: ${error.message}`)
+    }
+  }
+}
+
+// The assistant action row shows only this turn's consumption for pstack sessions.
 {
   const instance = loadClient()
   const usage = instance.seats['pstack-usage']
@@ -333,7 +410,7 @@ for (const gate of ['per-task', 'always']) {
       const snapshot = {
         order: ['assistant-1'],
         nodes: { get: key => key === 'assistant-1'
-          ? { kind: 'turn-tail', data: { closing: { finalNode: { messageId: 'message-1' } } } }
+          ? { kind: 'turn-tail', data: { turn: 1, closing: { finalNode: { messageId: 'message-1' } } } }
           : undefined },
       }
       const props = {
@@ -346,8 +423,8 @@ for (const gate of ['per-task', 'always']) {
       await instance.settle()
       let tree = instance.render(usage, props)
       let json = JSON.stringify(tree)
-      for (const text of ['pstack总用量 1.2M tok', '缓存命中 99.9%']) {
-        if (!json.includes(text)) failures.push(`usage pill did not render ${text}`)
+      for (const text of ['本轮 1.2M tok', '缓存命中 99.9%']) {
+        if (!json.includes(text)) failures.push(`turn usage pill did not render ${text}`)
       }
       const find = (node, predicate, out = []) => {
         if (!node || typeof node !== 'object') return out
@@ -356,23 +433,60 @@ for (const gate of ['per-task', 'always']) {
         return out
       }
       const button = find(tree, node => node?.type === 'button' && node?.props?.['aria-haspopup'] === 'dialog')[0]
-      if (!button) failures.push('usage pill has no dialog button')
+      if (!button) failures.push('turn usage pill has no dialog button')
       else {
+        if (button.props['data-pstack-usage-trigger'] !== 'turn') failures.push('turn usage trigger has no merge marker')
         button.props.onClick()
         tree = instance.render(usage, props)
         json = JSON.stringify(tree)
-        for (const text of ['Token 用量', '1,234,567 tokens', '按模型', '按会话', 'Worker A',
-          'deepseek-official/deepseek-flash', 'openai/gpt-6.1-sol', '缓存写入', '本次对话 · 2 个会话 · 1 个子代理']) {
-          if (!json.includes(text)) failures.push(`usage dialog did not render ${text}`)
+        for (const text of ['本轮 Token 用量', '1,234,567 tokens', '第 1 轮 · 1 个子代理', 'Worker A',
+          'deepseek-official/deepseek-flash', 'openai/gpt-6.1-sol', '缓存写入']) {
+          if (!json.includes(text)) failures.push(`turn usage dialog did not render ${text}`)
         }
-        if (find(tree, node => node?.props?.role === 'dialog').length !== 1) failures.push('usage dialog is not rendered once')
+        if (find(tree, node => node?.props?.role === 'dialog').length !== 1) failures.push('turn usage dialog is not rendered once')
+      }
+      if (tree?.type !== 'span' || tree.props?.['data-pstack-usage-wrap'] !== 'turn') failures.push('turn usage wrapper has no merge marker')
+      const mergeStyle = instance.styles.find(style => style.id === 'dsh-pstack-usage-merge')?.textContent ?? ''
+      if (mergeStyle !== '[data-turn-tail]:has([data-pstack-usage-wrap="turn"]) [data-clock="end"] > span:last-child > span:has(> button[aria-haspopup="dialog"]:not([data-pstack-usage-trigger])) { display: none !important; }') {
+        failures.push('usage merge style does not target only the built-in turn usage panel alongside our wrapper')
       }
       tree = instance.render(usage, { ...props, messageId: 'message-old' })
-      if (tree !== null) failures.push('usage pill stayed visible on a non-latest assistant message')
+      if (tree !== null) failures.push('turn usage pill stayed visible outside the timeline')
       instance.unmount()
-      if (instance.timerCount() !== 0) failures.push('unmount left a usage poll scheduled')
+      if (instance.timerCount() !== 0) failures.push('unmount left a turn usage poll scheduled')
     } catch (error) {
-      failures.push(`usage pill: ${error.message}`)
+      failures.push(`turn usage pill: ${error.message}`)
+    }
+  }
+}
+
+// Without a marked wrapper, the merge selector leaves the built-in pill alone.
+for (const [label, usagePayload] of [
+  ['non-pstack', { ...USAGE_PAYLOAD, pstack: false }],
+  ['missing turn', { ...USAGE_PAYLOAD, turns: [] }],
+  ['empty turn', { ...USAGE_PAYLOAD, turns: [{ ...USAGE_PAYLOAD.turns[0], totalTokens: 0 }] }],
+]) {
+  const instance = loadClient({ host: { usage: usagePayload } })
+  const usage = instance.seats['pstack-usage']
+  if (typeof usage === 'function') {
+    try {
+      const snapshot = {
+        order: ['assistant-1'],
+        nodes: { get: key => key === 'assistant-1'
+          ? { kind: 'turn-tail', data: { turn: 1, closing: { finalNode: { messageId: 'message-1' } } } }
+          : undefined },
+      }
+      const props = {
+        sessionId: 'usage-session', messageId: 'message-1',
+        useChat: select => select(snapshot), useProjection: () => undefined,
+      }
+      instance.render(usage, props)
+      await instance.settle()
+      if (instance.render(usage, props) !== null) failures.push(`${label}: turn usage pill rendered a wrapper without pstack turn data`)
+      instance.unmount()
+      if (instance.timerCount() !== 0) failures.push('unmount left a non-pstack usage poll scheduled')
+    } catch (error) {
+      failures.push(`${label} turn usage: ${error.message}`)
     }
   }
 }
