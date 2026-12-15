@@ -48,9 +48,14 @@ jobs:
           import os
           log = Path(os.environ['RUNNER_TEMP']) / 'pstack-ci-check.log'
           if log.exists():
-              tail = '\n'.join(log.read_text(errors='replace').splitlines()[-180:])[-16000:]
-              escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print(f'::error title=Check failure (Node ${{ matrix.node }})::{escaped}')
+              text = log.read_text(errors='replace')
+              marker = '✖ failing tests:'
+              tail = text[text.rindex(marker):] if marker in text else '\n'.join(text.splitlines()[-50:])
+              tail = tail[-16000:]
+              # GitHub truncates each annotation near 4 KiB; retain the stacks.
+              for index, start in enumerate(range(0, len(tail), 2800), 1):
+                  escaped = tail[start:start + 2800].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f'::error title=Check failure (Node ${{ matrix.node }}, part {index})::{escaped}')
           PYREPORT
       - name: Upload check failure log
         if: failure()
