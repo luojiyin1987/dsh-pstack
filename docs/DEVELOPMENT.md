@@ -49,6 +49,8 @@ GitHub Actions CI (`.github/workflows/ci.yml` in the source checkout) runs on pu
 1. Node 20, 22 and 24 jobs install from the lockfile, regenerate resources, reject uncommitted generated changes, and run the full checks plus decision-audit regression tests. Full Git history is fetched for the append-only baseline check.
 2. After every check job succeeds, a Node 24 job validates the real npm archive and uploads `artifacts/*.tgz` and `package-report.json` as a downloadable artifact for 14 days.
 
+Review-evidence test repositories disable inherited system/global Git configuration inside their isolated test worker. Hosted runners can define Git LFS filters globally; those filters intentionally make production evidence collection withhold host-side diffs. Separate regressions keep both local and inherited filter protection enforced. CI records check logs outside the repository, preserves the failing exit code with `pipefail`, and publishes bounded failure-stack annotations plus seven-day log artifacts.
+
 CI does not publish to npm and needs no npm token. Native-host integration tests remain explicitly skipped without `DSH_HOST_MODULE_ROOT`; use the separate [native test procedure](COMPATIBILITY.md#native-test-command) for that evidence. A passing CI run does not establish desktop or mobile acceptance.
 
 For a registry release, first complete the checks above and confirm the intended version and npm account/package permissions, then publish the verified archive with `npm publish ./artifacts/dsh-pstack-<version>.tgz --access public`. Publishing an archive does not rerun the source checks. Source-directory `npm publish` also runs `prepublishOnly` (full checks and decision-audit tests) and `prepack`. Neither path is triggered by this CI workflow.

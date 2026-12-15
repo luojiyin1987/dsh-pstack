@@ -2,10 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, devNull } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { buildReviewEvidence, collectReviewEvidence } from '../lib/review-evidence.mjs'
+
+// Test repositories must not inherit runner/user Git filters (e.g. Git LFS on
+// Ubuntu). These environment changes affect only this isolated Node test worker
+// and its subprocesses, never the user's Git configuration or runtime policy.
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_GLOBAL = devNull
+delete process.env.GIT_CONFIG_COUNT
+delete process.env.GIT_CONFIG
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'pstack-evidence-'))
@@ -103,6 +111,21 @@ test('repository clean filters never run during evidence collection', async t =>
   assert.equal(existsSync(marker), false, 'clean filter executed on the host')
   assert.match(bundle, /defines a clean filter/)
   assert.doesNotMatch(bundle, /export const value = 2/)
+})
+
+test('an inherited global clean filter still withholds evidence instead of running host commands', async t => {
+  const root = await fixture(t)
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  await writeFile(join(root, 'source.js'), 'source\n')
+  const marker = join(root, 'global-filter-ran'), config = join(root, 'global.gitconfig')
+  await writeFile(config, `[filter "ci-lfs"]\n  clean = "printf x > ${marker}"\n`)
+  const previous = process.env.GIT_CONFIG_GLOBAL
+  t.after(() => { process.env.GIT_CONFIG_GLOBAL = previous })
+  process.env.GIT_CONFIG_GLOBAL = config
+  const evidence = await collectReviewEvidence(root)
+  assert.match(evidence, /defines a clean filter/)
+  assert.doesNotMatch(evidence, /source\.js/)
+  assert.equal(existsSync(marker), false)
 })
 
 test('staged content survives a worktree restored to the committed bytes', async t => {
