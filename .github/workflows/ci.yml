@@ -36,13 +36,17 @@ jobs:
       - name: Check generated resources are committed
         run: git diff --exit-code -- assets/registry.json assets/references/coverage.md
       - name: Run checks
-        run: npm run check 2>&1 | tee ci-check.log
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run check 2>&1 | tee "$RUNNER_TEMP/pstack-ci-check.log"
       - name: Report check failure
         if: failure()
         run: |
           python3 - <<'PYREPORT'
           from pathlib import Path
-          log = Path('ci-check.log')
+          import os
+          log = Path(os.environ['RUNNER_TEMP']) / 'pstack-ci-check.log'
           if log.exists():
               tail = '\n'.join(log.read_text(errors='replace').splitlines()[-180:])[-16000:]
               escaped = tail.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
@@ -53,7 +57,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: check-log-node-${{ matrix.node }}
-          path: ci-check.log
+          path: ${{ runner.temp }}/pstack-ci-check.log
           if-no-files-found: ignore
           retention-days: 7
       - run: npm run test:decisions
