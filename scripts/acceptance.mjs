@@ -205,7 +205,7 @@ try {
   await evaluate(`(()=>{const e=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&e.textContent==='PSTACK todo lifecycle acceptance');if(!e)throw new Error('Todo fixture sidebar entry missing');e.click();return true})()`)
   await until(() => evaluate(`document.querySelector('[data-pstack-todo-plan]')?.innerText.includes('本轮已结束 · 8 项计划未完成')`))
   assert.equal(await evaluate(`document.querySelectorAll('[data-testid="todo-panel"]').length`), 1)
-  await evaluate(`document.querySelector('[data-pstack-todo-plan] summary').click()`)
+  await evaluate(`document.querySelector('[data-pstack-todo-header]').click()`)
   assert.equal(await evaluate(`document.querySelectorAll('[data-pstack-todo-plan] [data-status="in_progress"]').length`), 0)
   assert.equal(await evaluate(`document.querySelectorAll('[data-pstack-todo-plan] li').length`), 8)
   await writeFile(join(output, 'todo-paused.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))

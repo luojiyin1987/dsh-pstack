@@ -1087,6 +1087,7 @@ window.__ModuleLoader__.load({
           ? true
           : gate === 'always'
       const working = busy || (execution?.participants?.length ?? 0) > 0
+      const showModels = working && !!(execution?.coordinator || execution?.participants?.length)
       const [modeNode, setModeNode] = React.useState(null)
       const [modeWidth, setModeWidth] = React.useState(0)
       const layoutEffect = React.useLayoutEffect ?? React.useEffect
@@ -1264,21 +1265,21 @@ window.__ModuleLoader__.load({
           cursor: save.pending ? 'wait' : switchLocked ? 'not-allowed' : 'pointer', opacity: save.pending || switchLocked ? .6 : 1 },
       }, h('span', null, '多会话任务模式'), h('span', { 'aria-hidden': true,
         style: { width: 30, height: 18, padding: 2, boxSizing: 'border-box', borderRadius: 10, flexShrink: 0,
-          background: switchValue ? 'var(--dsw-alias-brand-primary, #7daaff)' : 'var(--dsw-alias-label-quaternary, #5a5a5a)' } },
+          background: switchValue ? 'var(--dsw-alias-state-success-primary, #2f9e44)' : 'var(--dsw-alias-label-quaternary, #5a5a5a)' } },
         h('span', { style: { display: 'block', width: 14, height: 14, borderRadius: '50%', background: '#fff',
           transform: switchValue ? 'translateX(12px)' : 'translateX(0)', transition: 'transform 120ms ease' } })))) : null
       return h('div', {
         title: '/pstack：多模型协作',
         'data-pstack-mode-mark': '',
         ref: setModeNode,
-        style: { display: 'flex', flex: '0 1 auto', width: modeWidth, minWidth: 0, maxWidth: '100%', overflow: 'hidden',
+        style: { display: 'flex', flex: '0 1 auto', width: showModels ? modeWidth : 'auto', minWidth: 0, maxWidth: '100%', overflow: 'hidden',
           flexWrap: 'nowrap', whiteSpace: 'nowrap', alignItems: 'center', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
       h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': menuOpen,
         'aria-label': `${working ? '执行中' : '空闲中'} · pstack 设置`, 'data-pstack-mode-trigger': '',
         className: 'pstack-mode-trigger',
         ref: node => { menuNodes.trigger = node },
-        style: { display: 'flex', flex: '1 1 auto', minWidth: 0, width: '100%', boxSizing: 'border-box', overflow: 'hidden',
+        style: { display: 'flex', flex: showModels ? '1 1 auto' : '0 1 auto', minWidth: 0, width: showModels ? '100%' : 'auto', boxSizing: 'border-box', overflow: 'hidden',
           whiteSpace: 'nowrap', textAlign: 'left', alignItems: 'center', gap: 6, font: 'inherit',
           border: 0, borderRadius: 6, padding: '2px 4px', cursor: 'pointer' },
         onClick: event => {
@@ -1305,14 +1306,14 @@ window.__ModuleLoader__.load({
         className: `pstack-mode-chevron${menuOpen ? ' pstack-mode-chevron-open' : ''}`,
         'data-pstack-mode-chevron': '', style: { flexShrink: 0 } },
       h('path', { d: 'M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6' })),
-      h(ModelName, { label: [execution?.coordinator ?? '', ...(execution?.participants ?? []).map(agent => `${agent.id}:${agent.label}:${agent.route}`)].join('|'),
+      showModels ? h(ModelName, { label: [execution?.coordinator ?? '', ...(execution?.participants ?? []).map(agent => `${agent.id}:${agent.label}:${agent.route}`)].join('|'),
         route: [execution?.coordinator ? `协调 · ${execution.coordinator}` : '', ...(execution?.participants ?? []).map(agent => `${agent.label} · ${agent.route || '等待模型信息'}`)].filter(Boolean).join('；'),
         content: h('span', { 'data-pstack-execution-line': '', style: { display: 'inline-flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' } },
       execution?.coordinator ? h('span', { title: execution.coordinator, style: { flexShrink: 0 } }, `协调 · ${execution.coordinator.split('/').slice(1).join('/')}`) : null,
       ...(execution?.participants ?? []).map(agent => h('span', { key: agent.id, title: agent.route || '等待实际模型信息',
         style: { display: 'inline-flex', flexShrink: 0, alignItems: 'center', gap: 4 } },
         h(ModelLogo, { route: agent.route }),
-        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`))) })),
+        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`))) }) : null),
       preview && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(preview, document.body) : preview,
       popup && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(popup, document.body) : popup,
       h('style', null, MODEL_NAME_CSS))
@@ -1942,6 +1943,10 @@ window.__ModuleLoader__.load({
     function TodoPlanDock(props) {
       const todos = props.useProjection?.('todos') ?? []
       const busy = useBusy(props)
+      const [collapsed, setCollapsed] = React.useState(true)
+      React.useEffect(() => {
+        if (!todos.length) setCollapsed(true)
+      }, [todos.length])
       if (!todos.length) return null
       const done = todos.filter(item => item.status === 'completed').length
       const active = busy ? todos.filter(item => item.status === 'in_progress').length : 0
@@ -1951,18 +1956,48 @@ window.__ModuleLoader__.load({
         ? [done && `${done} 已完成`, active && `${active} 进行中`, pending && `${pending} 待处理`].filter(Boolean).join(' · ')
         : unfinished ? `本轮已结束 · ${unfinished} 项计划未完成` : `${done} 已完成`
       return h('section', { 'data-testid': 'todo-panel', 'data-pstack-todo-plan': '', 'aria-label': '待办计划',
-        style: { boxSizing: 'border-box', width: 'calc(100% - 32px)', maxWidth: 'var(--dsh-composer-card-max-width, 960px)',
-          margin: '0 auto 12px', borderRadius: 14, background: 'rgba(128,128,128,.14)', color: 'inherit' } },
-        h('details', {},
-          h('summary', { style: { padding: '14px 18px', cursor: 'pointer' } },
-            h('strong', {}, '待办计划'), '　', h('span', { role: 'status' }, progress)),
-          !busy && unfinished ? h('p', { style: { margin: '0 18px 8px', opacity: .7 } }, '未完成事项已暂停，等待后续处理；这不是子代理执行队列。') : null,
-          h('ul', { style: { margin: 0, padding: '0 18px 14px 36px', maxHeight: 280, overflowY: 'auto' } },
+        style: {
+          boxSizing: 'border-box', flex: 'none', overflow: 'hidden', margin: '0 auto',
+          width: 'calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset))',
+          maxWidth: 'calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset))',
+          border: 0, '--dsw-elevation-stroke-color': 'var(--dsw-alias-border-l1)',
+          borderRadius: 'var(--dsw-radius-lg)', background: 'var(--dsw-specific-menu)',
+          backdropFilter: 'var(--dsw-menu-backdrop-filter)', boxShadow: 'var(--dsw-elevation-panel)',
+          '--dsh-scrollbar-thumb': 'var(--dsw-alias-scrollbar-bg-l2)',
+          '--dsh-scrollbar-thumb-hover': 'var(--dsw-alias-scrollbar-hover-l2)',
+        } },
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 12px' } },
+          h('button', { type: 'button', 'data-pstack-todo-header': '', 'aria-expanded': !collapsed,
+            onClick: () => setCollapsed(value => !value),
+            style: { display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: 0,
+              border: 'none', background: 'transparent', textAlign: 'left', cursor: 'pointer' } },
+            h('span', { 'aria-hidden': true, style: { width: 16, height: 16, display: 'grid', flex: 'none', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } },
+              h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'currentColor' },
+                h('path', { d: 'M2 3h2v2H2zM2 7h2v2H2zM2 11h2v2H2zM6 3h8v2H6zM6 7h8v2H6zM6 11h8v2H6z' }))),
+            h('span', { style: { flex: 'none', fontSize: 13, lineHeight: '24px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' } }, '待办计划'),
+            h('span', { role: 'status', style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', fontSize: 13,
+              lineHeight: '20px', fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, progress),
+            h('span', { 'aria-hidden': true, style: { width: 16, height: 16, display: 'grid', flex: 'none', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } },
+              h('svg', { 'data-pstack-todo-chevron': '', width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                h('path', { d: collapsed ? 'M4 10L8 6L12 10' : 'M4 6L8 10L12 6' })))),
+          !collapsed && h('ul', { style: { display: 'flex', flexDirection: 'column', gap: 8, margin: 0, padding: 0, listStyle: 'none', maxHeight: 180, overflowY: 'auto' } },
             todos.map((item, index) => {
               const status = !busy && item.status === 'in_progress' ? 'paused' : item.status
               const label = status === 'completed' ? '已完成' : status === 'in_progress' ? '进行中' : status === 'paused' ? '已暂停' : '待处理'
-              return h('li', { key: index, 'data-status': status, style: { padding: '4px 0', overflowWrap: 'anywhere' } },
-                h('span', { style: { opacity: .65 }, 'aria-label': label }, `${label} · `), item.content)
+              const ongoing = status === 'in_progress'
+              return h('li', { key: index, 'data-status': status, style: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } },
+                h('span', { role: 'img', 'aria-label': label, style: { display: 'grid', flex: 'none', placeItems: 'center', width: 16, height: 16 } },
+                  status === 'paused' ? h('span', { style: { display: 'flex', gap: 2 } },
+                    h('span', { style: { width: 2, height: 6, background: 'var(--dsw-alias-label-tertiary)' } }),
+                    h('span', { style: { width: 2, height: 6, background: 'var(--dsw-alias-label-tertiary)' } }))
+                  : status === 'completed' ? h('span', { style: { boxSizing: 'border-box', display: 'grid', placeItems: 'center', width: 14, height: 14, borderRadius: '50%',
+                    border: '1.5px solid var(--dsw-alias-state-success-primary)', background: 'var(--dsw-alias-state-success-primary)' } },
+                    h('svg', { width: 9, height: 9, viewBox: '0 0 16 16', fill: 'none', stroke: '#fff', strokeWidth: 2, 'aria-hidden': true },
+                      h('path', { d: 'M3 8L6.5 11.5L13 5', strokeLinecap: 'round', strokeLinejoin: 'round' })))
+                  : h('span', { style: { boxSizing: 'border-box', width: ongoing ? 14 : 6, height: ongoing ? 14 : 6, borderRadius: '50%',
+                    border: ongoing ? '1.5px solid var(--dsw-alias-label-tertiary)' : 0,
+                    background: ongoing ? 'transparent' : 'var(--dsw-alias-state-idle-primary, var(--dsw-alias-label-tertiary))' } })),
+                h('span', { title: item.content, style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.content))
             }))))
     }
 

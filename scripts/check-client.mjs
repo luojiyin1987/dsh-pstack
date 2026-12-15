@@ -290,6 +290,96 @@ const composerUsageRegistration = registrations.find(entry =>
 if (!composerUsageRegistration) failures.push('no registration for the composer usage cell')
 else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer usage cell must shadow the built-in usage pill')
 
+// The replacement todo dock follows native layout while retaining idle semantics.
+{
+  const instance = loadClient()
+  const component = instance.seats.todo
+  const registration = instance.registrations.find(entry => entry.spec.name === 'conversation.input.dock' && entry.spec.id === 'todo')
+  const check = (condition, message) => { if (!condition) failures.push(`todo dock: ${message}`) }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const text = node => typeof node === 'string' ? node : Array.isArray(node)
+    ? node.map(text).join('') : node?.children?.map(text).join('') ?? ''
+  let todos = []
+  let phase = 'running'
+  const props = { useProjection: key => { check(key === 'todos', 'wrong projection'); return todos }, useSession: select => select({ status: phase }) }
+  const draw = () => instance.render(component, props)
+  const find = (tree, predicate) => nodes(tree).find(predicate)
+  const header = tree => find(tree, node => node.props?.['data-pstack-todo-header'] === '')
+  const progress = tree => text(find(tree, node => node.props?.role === 'status'))
+  const chevron = tree => find(tree, node => node.props?.['data-pstack-todo-chevron'] === '')?.children[0]?.props.d
+  check(typeof component === 'function' && registration?.spec.priority === -1, 'missing native todo override')
+  try {
+    check(draw() === null, 'empty projection must render null')
+    const emptyHooks = instance.hookCount()
+    todos = [
+      { content: 'Completed item', status: 'completed' },
+      { content: 'Active item', status: 'in_progress' },
+      { content: 'Pending item with a deliberately long title', status: 'pending' },
+    ]
+    let tree = draw()
+    check(instance.hookCount() === emptyHooks, 'empty/nonempty render changed hook count')
+    check(tree.type === 'section' && tree.props['data-testid'] === 'todo-panel' && tree.props['data-pstack-todo-plan'] === '' && tree.props['aria-label'] === '待办计划', 'root identity changed')
+    check(header(tree)?.type === 'button' && header(tree)?.props.type === 'button' && header(tree)?.props['aria-expanded'] === false, 'header must start collapsed')
+    check(!find(tree, node => node.type === 'ul') && chevron(tree) === 'M4 10L8 6L12 10', 'collapsed list or chevron incorrect')
+    check(progress(tree) === '1 已完成 · 1 进行中 · 1 待处理', 'busy counts changed')
+    const rootStyle = tree.props.style
+    check(rootStyle.background === 'var(--dsw-specific-menu)' && rootStyle.boxShadow === 'var(--dsw-elevation-panel)' && rootStyle.borderRadius === 'var(--dsw-radius-lg)' && rootStyle.margin === '0 auto', 'native card tokens missing')
+    check(rootStyle.width.includes('var(--dsh-composer-side-clearance)') && rootStyle.maxWidth.includes('var(--dsh-composer-card-max-width)'), 'native composer sizing missing')
+    check(rootStyle['--dsh-scrollbar-thumb'] === 'var(--dsw-alias-scrollbar-bg-l2)' && rootStyle['--dsh-scrollbar-thumb-hover'] === 'var(--dsw-alias-scrollbar-hover-l2)', 'native scrollbar tokens missing')
+    header(tree).props.onClick()
+    tree = draw()
+    check(header(tree).props['aria-expanded'] === true && chevron(tree) === 'M4 6L8 10L12 6', 'expand button failed')
+    const list = find(tree, node => node.type === 'ul')
+    check(list?.props.style.maxHeight === 180 && list?.props.style.overflowY === 'auto' && list?.props.style.listStyle === 'none', 'list scroll layout changed')
+    const items = nodes(tree).filter(node => node.type === 'li')
+    check(items.map(node => node.props['data-status']).join() === 'completed,in_progress,pending', 'busy item statuses changed')
+    for (const [index, item] of items.entries()) {
+      const [glyph, content] = item.children
+      check(glyph.props.role === 'img' && glyph.props['aria-label'] === ['已完成', '进行中', '待处理'][index], 'status accessibility missing')
+      check(text(item) === todos[index].content, 'visible status prefix remains')
+      check(content.props.title === todos[index].content, 'ellipsized content must expose its full title')
+      check(content.props.style.minWidth === 0 && content.props.style.overflow === 'hidden' && content.props.style.textOverflow === 'ellipsis' && content.props.style.whiteSpace === 'nowrap', 'single-line content layout missing')
+    }
+    const completedGlyph = items[0].children[0].children[0]
+    check(completedGlyph.props.style.width === 14 && completedGlyph.props.style.height === 14
+      && completedGlyph.props.style.border === '1.5px solid var(--dsw-alias-state-success-primary)'
+      && completedGlyph.props.style.background === 'var(--dsw-alias-state-success-primary)', 'completed glyph must be a large green circle')
+    const completedCheck = completedGlyph.children[0]
+    check(completedGlyph.props.style.display === 'grid' && completedGlyph.props.style.placeItems === 'center'
+      && completedCheck?.type === 'svg' && completedCheck.props.width === 9 && completedCheck.props.height === 9
+      && completedCheck.props.stroke === '#fff' && completedCheck.children[0]?.props.d === 'M3 8L6.5 11.5L13 5', 'completed glyph must contain a centered white check distinct from the pending dot')
+    check(items[1].children[0].children[0].props.style.width === 14 && items[1].children[0].children[0].props.style.background === 'transparent', 'active glyph must be a hollow ring')
+    check(items[2].children[0].children[0].props.style.background.includes('--dsw-alias-state-idle-primary'), 'pending glyph must use idle token')
+    phase = 'idle'
+    tree = draw()
+    check(progress(tree) === '本轮已结束 · 2 项计划未完成', 'idle progress changed')
+    check(nodes(tree).filter(node => node.type === 'li').map(node => node.props['data-status']).join() === 'completed,paused,pending', 'stale active item must pause')
+    check(nodes(tree).some(node => node.props?.role === 'img' && node.props['aria-label'] === '已暂停'), 'paused glyph label missing')
+    const pausedGlyph = find(tree, node => node.props?.role === 'img' && node.props['aria-label'] === '已暂停').children[0]
+    check(pausedGlyph.props.style.display === 'flex' && pausedGlyph.props.style.gap === 2 && pausedGlyph.children.length === 2
+      && pausedGlyph.children.every(bar => bar.props.style.width === 2 && bar.props.style.height === 6 && bar.props.style.background === 'var(--dsw-alias-label-tertiary)'), 'paused glyph must show two distinct pause bars')
+    const pendingGlyph = find(tree, node => node.props?.role === 'img' && node.props['aria-label'] === '待处理').children[0]
+    check(pendingGlyph.children.length === 0 && pendingGlyph.props.style.width === 6 && pendingGlyph.props.style.height === 6
+      && pendingGlyph.props.style.borderRadius === '50%', 'pending glyph must remain a round idle dot')
+    check(!nodes(tree).some(node => ['p', 'details', 'summary'].includes(node.type)), 'legacy panel structure remains')
+    todos = todos.map(item => ({ ...item, status: 'completed' }))
+    tree = draw()
+    check(progress(tree) === '3 已完成', 'completed idle progress changed')
+    header(tree).props.onClick()
+    tree = draw()
+    check(header(tree).props['aria-expanded'] === false && !find(tree, node => node.type === 'ul'), 'collapse button failed')
+    header(tree).props.onClick()
+    tree = draw()
+    check(header(tree).props['aria-expanded'] === true, 'plan must be expanded before clearing')
+    todos = []
+    check(draw() === null && instance.hookCount() === emptyHooks, 'clearing todos changed hook discipline')
+    todos = [{ content: 'New plan', status: 'pending' }]
+    tree = draw()
+    check(header(tree).props['aria-expanded'] === false && !find(tree, node => node.type === 'ul'), 'new plan inherited the previous expanded state')
+  } catch (error) { failures.push(`todo dock: ${error.stack}`) }
+}
+
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
   const component = seats[key]
   if (component === undefined) continue
@@ -613,6 +703,7 @@ if (card !== undefined) {
   const trigger = () => find(node => node.props?.['data-pstack-mode-trigger'] === '')
   const chevron = () => nodes(trigger()).find(node => node.props?.['data-pstack-mode-chevron'] === '')
   const control = () => find(node => node.props?.role === 'switch')
+  const switchTrack = () => nodes(control()).find(node => node.props?.['aria-hidden'] === true)
   let triggerRect = { left: 1000, top: 740, bottom: 760 }
   const target = { getBoundingClientRect: () => triggerRect, contains: value => value === target }
   const open = () => { trigger().props.ref(target); trigger().props.onClick({ currentTarget: target }); render() }
@@ -638,6 +729,7 @@ if (card !== undefined) {
   if (chevron()?.props.className !== 'pstack-mode-chevron pstack-mode-chevron-open') failures.push('task menu chevron did not rotate when opened')
   let popup = find(node => node.props?.['data-pstack-mode-menu'] === '')
   if (!popup || !JSON.stringify(popup).includes('多会话任务模式') || control()?.props['aria-checked'] !== false) failures.push('task menu lacks its initially off switch')
+  if (switchTrack()?.props.style?.background !== 'var(--dsw-alias-label-quaternary, #5a5a5a)') failures.push('off task switch lost its neutral track background')
   if (popup?.props.style.left !== 756 || popup?.props.style.width !== 260) failures.push('task menu leaves horizontal viewport bounds')
   if (popup?.props.style.position !== 'fixed' || popup?.props.style.bottom !== 768 - triggerRect.top + 6
     || popup?.props.style.top !== undefined || popup?.props.style.maxHeight !== triggerRect.top - 14) failures.push('task menu is not anchored just above its trigger')
@@ -658,6 +750,7 @@ if (card !== undefined) {
   finish(); await saving; delete host.taskModeWait
   if (JSON.stringify(host.taskModePosts[0]) !== JSON.stringify({ session: 'task-session', enabled: true, credentials: 'same-origin', method: 'POST' })) failures.push('task mode sent wrong POST contract')
   if (control()?.props['aria-checked'] !== true || host.mode !== 'on' || !trigger().props['aria-expanded']) failures.push('task save failed to update the open menu or changed pstack')
+  if (control()?.props['aria-checked'] !== true || !switchTrack()?.props.style?.background?.includes('--dsw-alias-state-success-primary')) failures.push('on task switch lacks its success track background')
   instance.advanceTime(220)
   if (control()?.props['aria-checked'] !== true) failures.push('successful task mode change bounced back')
   for (const cause of ['busy', 'participants', 'host']) {
@@ -759,8 +852,8 @@ if (card !== undefined) {
 
 // Budget only the plugin's own width; the surrounding controls remain untouched.
 {
-  const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']
-  const props = { sessionId: 'mode-width', input: { draft: '/pstack' } }
+  const instance = loadClient({ host: { mode: 'on', execution: { coordinator: 'deepseek/flash', participants: [] } } }), mark = instance.seats['dsh-pstack-mode-mark']
+  const props = { sessionId: 'mode-width', input: { draft: '/pstack' }, useSessionStatus: () => 'running' }
   let right = 800, peerWidth = 100, visible = true
   const group = { computedStyle: Object.freeze({ display: 'flex' }), parentElement: null, contains: () => true }
   const peer = { computedStyle: Object.freeze({ get display() { return visible ? 'flex' : 'none' }, marginLeft: '999px' }),
@@ -770,6 +863,7 @@ if (card !== undefined) {
   group.parentElement = row
   const node = { isConnected: true, parentElement: group, getBoundingClientRect: () => ({ left: 200 }) }
   let tree = instance.render(mark, props)
+  await instance.settle()
   tree.props.ref(node); instance.render(mark, props); tree = instance.render(mark, props)
   if (tree.props.style.width !== 480 || tree.props.style.flexWrap !== 'nowrap' || tree.props.style.overflow !== 'hidden') failures.push('mode width does not consume just the remaining single-line allocation')
   const modeTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')
@@ -778,7 +872,7 @@ if (card !== undefined) {
   if (marquee?.props.content.children.some(child => child?.props?.onMouseEnter)) failures.push('avatar moved into the scrolling area')
   if (tree.children.some(child => child?.type?.name === 'ModelName') || modeTrigger?.type !== 'button'
     || !modeTrigger.children.some(child => child?.props?.onMouseEnter && child.children.some(icon => icon?.type === 'img'))
-    || !modeTrigger.children.includes('空闲中') || !modeTrigger.children.some(child => child?.props?.['data-pstack-mode-chevron'] === '')
+    || !modeTrigger.children.includes('执行中') || !modeTrigger.children.some(child => child?.props?.['data-pstack-mode-chevron'] === '')
     || modeTrigger.children.indexOf(marquee) <= modeTrigger.children.findIndex(child => child?.props?.['data-pstack-mode-chevron'] === '')) failures.push('full-width trigger does not contain avatar, status, chevron and model information in order')
   if (modeTrigger?.props.style.display !== 'flex' || modeTrigger.props.style.flex !== '1 1 auto' || modeTrigger.props.style.minWidth !== 0
     || modeTrigger.props.style.width !== '100%' || modeTrigger.props.style.boxSizing !== 'border-box' || modeTrigger.props.style.overflow !== 'hidden'
@@ -798,6 +892,11 @@ if (card !== undefined) {
   if (tree.props.style.width !== 140 || peer.style.marginLeft !== 'auto') failures.push('mode width failed to reserve changed controls without styling them')
   visible = false; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
   if (tree.props.style.width !== 292) failures.push('a hidden control still consumes mode width')
+  props.useSessionStatus = () => 'idle'
+  tree = instance.render(mark, props)
+  const idleTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')
+  if (tree.props.style.width !== 'auto' || idleTrigger?.props.style.width !== 'auto' || idleTrigger?.props.style.flex !== '0 1 auto'
+    || idleTrigger.children.some(child => child?.type?.name === 'ModelName') || JSON.stringify(tree).includes('协调 ·')) failures.push('idle coordinator retained the model line or measured width')
   instance.unmount()
   if (!instance.observers.every(observer => observer.disconnected)) failures.push('mode line leaked its width observer')
   if (marquee) {
@@ -806,6 +905,22 @@ if (card !== undefined) {
       || modelTree.props.style.overflow !== 'hidden' || modelTree.props.style.whiteSpace !== 'nowrap') failures.push('model information cannot shrink within the full-width trigger')
     instance.unmount()
   }
+}
+
+// Idle sessions, including busy sessions awaiting model data, stay content-sized.
+{
+  const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']
+  const props = { sessionId: 'idle-no-models', input: { draft: '/pstack' }, useSessionStatus: () => 'idle' }
+  instance.render(mark, props); await instance.settle()
+  for (const status of ['idle', 'running']) {
+    props.useSessionStatus = () => status
+    const tree = instance.render(mark, props)
+    const trigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')
+    if (tree.props.style.width !== 'auto' || trigger?.props.style.width !== 'auto' || trigger?.props.style.flex !== '0 1 auto') failures.push(`${status} without models retained a full-width trigger`)
+    if (trigger.children.some(child => child?.type?.name === 'ModelName') || JSON.stringify(tree).includes('协调 ·')) failures.push(`${status} without models rendered a model line`)
+    if (!trigger.children.includes(status === 'idle' ? '空闲中' : '执行中')) failures.push(`${status} without models lost its status`)
+  }
+  instance.unmount()
 }
 
 // Execution marks follow actual workers, not configured/prepared routes.
@@ -828,6 +943,9 @@ if (card !== undefined) {
   instance.poll(); await instance.settle()
   tree = instance.render(mark, props)
   if (JSON.stringify(tree).includes('gpt-6.1-sol')) failures.push('completed worker remained in the active execution mark')
+  const idleTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')
+  if (nodes(tree).some(node => node.type?.name === 'ModelName') || JSON.stringify(tree).includes('协调 ·')
+    || tree.props.style.width !== 'auto' || idleTrigger?.props.style.width !== 'auto' || idleTrigger?.props.style.flex !== '0 1 auto') failures.push('cleared participants left coordinator information or an expanded trigger')
   host.mode = 'off'
   instance.poll(); await instance.settle()
   if (instance.render(mark, props) !== null) failures.push('execution mark survived pstack-off')

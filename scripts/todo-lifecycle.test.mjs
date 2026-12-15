@@ -111,7 +111,24 @@ test('/pstack-off persists a truthful plan before flushing, including repeated e
 
 test('the published todo slot shows a plan, truthful idle counts and manual completion', async () => {
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
-  const seats = [], react = { createElement: (type, props, ...children) => ({ type, props, children }) }
+  const seats = [], states = []
+  let hookIndex = 0
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState(initial) {
+      const index = hookIndex++
+      if (!(index in states)) states[index] = initial
+      return [states[index], next => { states[index] = typeof next === 'function' ? next(states[index]) : next }]
+    },
+    useEffect(run, deps) {
+      const index = hookIndex++
+      const previous = states[index]
+      if (!previous || !deps.every((value, offset) => Object.is(value, previous[offset]))) {
+        states[index] = deps
+        run()
+      }
+    },
+  }
   const sandbox = { console, window: { __ModuleLoader__: { load: ({ factory }) => {
     sandbox.client = factory(name => name === 'react' ? react : {})
   } } } }
@@ -120,13 +137,30 @@ test('the published todo slot shows a plan, truthful idle counts and manual comp
   const { component, spec } = seats.find(seat => seat.spec.name === 'conversation.input.dock' && seat.spec.id === 'todo')
   assert.equal(spec.priority, -1, 'Use the public slot shadow instead of mutating native DOM or app.asar')
   const text = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join(' ') : node?.children?.map(text).join(' ') ?? ''
-  const render = (todos, running) => component({ useProjection: key => { assert.equal(key, 'todos'); return todos }, useSession: fn => fn({ running }) })
-  assert.match(text(render(plan(), true)), /1 进行中 · 7 待处理/)
-  const idle = text(render(plan(), false))
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const render = (todos, running) => {
+    hookIndex = 0
+    return component({ useProjection: key => { assert.equal(key, 'todos'); return todos }, useSession: fn => fn({ running }) })
+  }
+  const collapsed = render(plan(), true)
+  assert.match(text(collapsed), /1 进行中 · 7 待处理/)
+  const header = nodes(collapsed).find(node => node.props?.['data-pstack-todo-header'] === '')
+  assert.equal(header.props['aria-expanded'], false)
+  assert.equal(nodes(collapsed).filter(node => node.type === 'li').length, 0)
+  header.props.onClick()
+  const expanded = render(plan(), true)
+  assert.equal(nodes(expanded).filter(node => node.type === 'li').length, 8)
+  const idleTree = render(plan(), false)
+  const idle = text(idleTree)
   assert.match(idle, /待办计划/)
   assert.match(idle, /本轮已结束 · 8 项计划未完成/)
   assert.doesNotMatch(idle, /进行中/)
-  assert.match(idle, /已暂停/)
+  const idleItems = nodes(idleTree).filter(node => node.type === 'li')
+  assert.equal(idleItems.length, 8)
+  assert.equal(idleItems.filter(node => node.props['data-status'] === 'in_progress').length, 0)
+  assert.equal(idleItems.filter(node => node.props['data-status'] === 'paused').length, 1)
+  assert.ok(nodes(idleTree).some(node => node.props?.role === 'img' && node.props['aria-label'] === '已暂停'))
   assert.match(text(render(plan().map(item => ({ ...item, status: 'completed' })), false)), /8 已完成/)
   assert.equal(render([], false), null)
 })
