@@ -59,7 +59,10 @@ try {
   const link = join(profile, 'node_modules', packageName)
   await mkdir(resolve(link, '..'), { recursive: true }); await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
   const overlay = join(home, 'acceptance.patch.yml')
-  await writeFile(overlay, JSON.stringify([{ insert: [{ id: 'pstack-acceptance-probe', name: join(root, 'scripts/acceptance-probe.mjs') }] }]))
+  await writeFile(overlay, JSON.stringify([{ insert: [
+    { id: 'pstack-acceptance-probe', name: join(root, 'scripts/acceptance-probe.mjs') },
+    { id: 'pstack-todo-acceptance-probe', name: join(root, 'scripts/todo-acceptance-probe.mjs') },
+  ] }]))
   host = spawn(executable, [cli, 'web', '--patch', overlay, '--host', '127.0.0.1', '--port', '0', '--no-open'], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   for (const stream of [host.stdout, host.stderr]) stream.on('data', chunk => { hostLog += String(chunk) })
   const url = await until(() => {
@@ -187,7 +190,33 @@ try {
   const clip = await evaluate(`(()=>{const r=document.querySelector('.pstack-settings').getBoundingClientRect();return {x:r.left+scrollX,y:r.top+scrollY,width:r.width,height:r.height,scale:1}})()`)
   const shot = await page.call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip })
   await writeFile(join(output, 'settings.png'), Buffer.from(shot.data, 'base64'))
-  const native = await run(executable, ['--test', 'scripts/delegation.test.mjs', 'scripts/task-scope.test.mjs'], { cwd: root, env, timeout: 30000 })
+  const todoAction = action => evaluate(`(async()=>{const r=await fetch('/api/pstack-acceptance/todo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:${JSON.stringify(action)}})});const value=await r.json();if(!r.ok)throw new Error(value.error);return value})()`)
+  const created = await todoAction('create')
+  assert.equal(created.todos.filter(item => item.status === 'in_progress').length, 1)
+  assert.equal(created.todos.filter(item => item.status === 'pending').length, 7)
+  const ended = await todoAction('end')
+  assert.equal(ended.todos.filter(item => item.status === 'in_progress').length, 0)
+  assert.equal(ended.todos.filter(item => item.status === 'pending').length, 8)
+  // Exit plugin settings and open the uniquely named native sidebar entry.
+  await page.call('Page.reload')
+  await until(() => evaluate(`!!document.querySelector('[role="tree"]') || document.body.innerText.includes('未分组')`))
+  await evaluate(`(()=>{const e=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&e.textContent==='未分组');e?.click();return true})()`)
+  await until(() => evaluate(`document.body.innerText.includes('PSTACK todo lifecycle acceptance')`))
+  await evaluate(`(()=>{const e=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&e.textContent==='PSTACK todo lifecycle acceptance');if(!e)throw new Error('Todo fixture sidebar entry missing');e.click();return true})()`)
+  await until(() => evaluate(`document.querySelector('[data-pstack-todo-plan]')?.innerText.includes('本轮已结束 · 8 项计划未完成')`))
+  assert.equal(await evaluate(`document.querySelectorAll('[data-testid="todo-panel"]').length`), 1)
+  await evaluate(`document.querySelector('[data-pstack-todo-plan] summary').click()`)
+  assert.equal(await evaluate(`document.querySelectorAll('[data-pstack-todo-plan] [data-status="in_progress"]').length`), 0)
+  assert.equal(await evaluate(`document.querySelectorAll('[data-pstack-todo-plan] li').length`), 8)
+  await writeFile(join(output, 'todo-paused.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  const completed = await todoAction('complete')
+  assert.equal(completed.todos.filter(item => item.status !== 'completed').length, 0)
+  await until(() => evaluate(`document.querySelector('[data-pstack-todo-plan]')?.innerText.includes('8 已完成')`))
+  assert.equal(await evaluate(`document.querySelectorAll('[data-pstack-todo-plan] [data-status="pending"], [data-pstack-todo-plan] [data-status="in_progress"]').length`), 0)
+  report.todos = { created, ended, completed }
+  await writeFile(join(output, 'todo-completed.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  record('Native todo_write 1 active + 7 pending ends as 8 retained unfinished plans, accurate idle UI, then manual completion yields zero active/pending')
+  const native = await run(executable, ['--test', 'scripts/delegation.test.mjs', 'scripts/task-scope.test.mjs', 'scripts/todo-lifecycle.test.mjs'], { cwd: root, env, timeout: 30000 })
   await writeFile(join(output, 'native-pipeline.log'), native.stdout + native.stderr)
   record('Installed native pipeline verifies binding, quota, human confirmation and task exit with deterministic children')
   report.status = 'PASS'

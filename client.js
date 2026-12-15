@@ -306,6 +306,25 @@ window.__ModuleLoader__.load({
       .pstack-model-name-scroll { animation: pstack-model-name-scroll var(--pstack-name-duration) linear infinite alternate; }
       .pstack-model-name:hover .pstack-model-name-scroll { animation-play-state: paused; }
       @media (prefers-reduced-motion: reduce) { .pstack-model-name-scroll { animation: none; } }
+      .pstack-mode-trigger { background: transparent; color: inherit; }
+      .pstack-mode-chevron { flex: 0 0 auto; color: var(--dsw-alias-label-caption, currentColor); transition: transform 120ms ease; }
+      .pstack-mode-chevron-open { transform: rotate(180deg); }
+      @media (prefers-reduced-motion: reduce) { .pstack-mode-chevron { transition: none; } }
+      @media (hover: hover) {
+        .pstack-mode-trigger:hover {
+          background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.18));
+          color: var(--dsw-alias-label-secondary, inherit);
+        }
+      }
+      .pstack-mode-trigger:focus-visible,
+      .pstack-mode-trigger[aria-expanded="true"] {
+        background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.18));
+        color: var(--dsw-alias-label-secondary, inherit);
+      }
+      .pstack-mode-trigger:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary, #7daaff);
+        outline-offset: -2px;
+      }
     `
 
     function ModelName({ label, route, content }) {
@@ -959,7 +978,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The host's own answer, cached briefly. Undefined means "not asked yet". */
-    const HOST_MODE = { value: undefined, execution: null, at: 0, session: '' }
+    const HOST_MODE = { value: undefined, execution: null, taskMode: false, taskModeAvailable: undefined, taskSwitchLocked: false, taskSwitchLockedReason: '', at: 0, session: '' }
 
     function readHostMode(props) {
       const session = props.sessionId ?? ''
@@ -972,28 +991,51 @@ window.__ModuleLoader__.load({
       // Poll after dispatch too: the input snapshot can clear before the command
       // finishes, and command completion need not change any slot props.
       const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props),
-        execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null })
+        pollGeneration: 0,
+        execution: HOST_MODE.session === props.sessionId ? HOST_MODE.execution : null,
+        taskMode: HOST_MODE.session === props.sessionId && HOST_MODE.taskMode === true,
+        taskModeAvailable: HOST_MODE.session === props.sessionId ? HOST_MODE.taskModeAvailable : undefined,
+        taskSwitchLocked: HOST_MODE.session === props.sessionId && HOST_MODE.taskSwitchLocked === true,
+        taskSwitchLockedReason: HOST_MODE.session === props.sessionId ? HOST_MODE.taskSwitchLockedReason : '' })
+      const [updates] = React.useState({ revision: 0, pollIssued: 0, pollAccepted: 0, pollBlockedThrough: 0 })
       const hostMode = hostAnswer.session === props.sessionId ? hostAnswer.mode : ''
       React.useEffect(() => {
         let alive = true
         let timer
         const session = props.sessionId ?? ''
         if (!session) return
-        const poll = () => fetch(`${BASE}/mode?session=${encodeURIComponent(session)}`, { credentials: 'same-origin', signal: AbortSignal.timeout(4000) })
-          .then((response) => response.json())
+        const poll = () => {
+          const revision = updates.revision
+          const issued = ++updates.pollIssued
+          return fetch(`${BASE}/mode?session=${encodeURIComponent(session)}`, { credentials: 'same-origin', signal: AbortSignal.timeout(4000) })
+          .then((response) => {
+            if (response.ok === false) throw new Error('模式状态读取失败')
+            return response.json()
+          })
           .then((data) => {
-            if (!alive) return
+            if (!alive || issued <= updates.pollBlockedThrough || issued <= updates.pollAccepted) return
+            updates.pollAccepted = issued
             HOST_MODE.value = data?.mode === 'on' || data?.mode === 'off' ? data.mode : ''
             HOST_MODE.at = Date.now()
             HOST_MODE.session = session
             HOST_MODE.execution = data?.execution ?? null
-            setHostAnswer({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution })
+            HOST_MODE.taskModeAvailable = typeof data?.taskModeAvailable === 'boolean' ? data.taskModeAvailable : undefined
+            HOST_MODE.taskSwitchLocked = data?.taskSwitchLocked === true
+            HOST_MODE.taskSwitchLockedReason = typeof data?.taskSwitchLockedReason === 'string' ? data.taskSwitchLockedReason : ''
+            // A poll started before a successful save must not undo that save.
+            if (revision === updates.revision) HOST_MODE.taskMode = data?.taskMode === true
+            setHostAnswer(previous => ({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution,
+              pollGeneration: issued,
+              taskModeAvailable: HOST_MODE.taskModeAvailable,
+              taskSwitchLocked: HOST_MODE.taskSwitchLocked, taskSwitchLockedReason: HOST_MODE.taskSwitchLockedReason,
+              taskMode: revision === updates.revision ? HOST_MODE.taskMode : previous.taskMode }))
             if (HOST_MODE.value) remember(props, HOST_MODE.value)
           })
           .catch(() => {})
           .finally(() => {
             if (alive) timer = setTimeout(poll, 1000)
           })
+        }
         poll()
         return () => {
           alive = false
@@ -1001,7 +1043,22 @@ window.__ModuleLoader__.load({
         }
       }, [props.sessionId, typed])
 
-      return { mode: hostMode, execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null }
+      return { mode: hostMode, execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
+        hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
+        blockIssuedPolls: () => {
+          updates.pollBlockedThrough = updates.pollIssued
+          return updates.pollIssued
+        },
+        taskMode: hostAnswer.session === props.sessionId && hostAnswer.taskMode === true,
+        taskModeAvailable: hostAnswer.session === props.sessionId ? hostAnswer.taskModeAvailable : undefined,
+        taskSwitchLocked: hostAnswer.session === props.sessionId && hostAnswer.taskSwitchLocked === true,
+        taskSwitchLockedReason: hostAnswer.session === props.sessionId ? hostAnswer.taskSwitchLockedReason : '',
+        setTaskMode: enabled => {
+          updates.revision++
+          if (HOST_MODE.session === props.sessionId) HOST_MODE.taskMode = enabled
+          setHostAnswer(previous => ({ ...previous, session: props.sessionId, taskMode: enabled }))
+        } }
+
     }
 
     // A local model-family mark; unknown routes keep a neutral fallback. Never
@@ -1017,7 +1074,8 @@ window.__ModuleLoader__.load({
 
     function ModeMark(props) {
       const typed = readTyped(props)
-      const { mode: hostMode, execution } = useHostMode(props, typed)
+      const { mode: hostMode, execution, taskMode, taskModeAvailable, taskSwitchLocked,
+        hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed)
       const busy = useBusy(props)
 
       const gate = readGate()
@@ -1063,6 +1121,81 @@ window.__ModuleLoader__.load({
         document.fonts?.ready.then(measure)
         return () => { alive = false; observer.disconnect() }
       }, [modeNode])
+      const [menu, setMenu] = React.useState(null)
+      const [save, setSave] = React.useState({ pending: false })
+      const switchLocked = working || (taskModeAvailable !== false && (taskSwitchLocked || save.lockedError === true))
+      const switchValue = save.session === props.sessionId && typeof save.visual === 'boolean' ? save.visual : taskMode
+      React.useEffect(() => {
+        setSave(previous => previous.lockedError && hostPollGeneration > previous.errorPollGeneration
+          ? { ...previous, lockedError: false } : previous)
+      }, [hostPollGeneration])
+      const [menuNodes] = React.useState({ trigger: null, popup: null, controller: null, rebound: null })
+      const menuOpen = !!(active && menu?.session === props.sessionId)
+      React.useEffect(() => {
+        setMenu(null)
+        setSave({ pending: false })
+        return () => {
+          clearTimeout(menuNodes.rebound); menuNodes.rebound = null
+          menuNodes.controller?.abort(); menuNodes.controller = null
+        }
+      }, [props.sessionId, active])
+      React.useEffect(() => {
+        if (!menuOpen) return
+        menuNodes.popup?.querySelector?.('[role="switch"]')?.focus?.()
+        const outside = event => {
+          if (!menuNodes.trigger?.contains(event.target) && !menuNodes.popup?.contains(event.target)) setMenu(null)
+        }
+        const escape = event => {
+          if (event.key === 'Escape') { setMenu(null); menuNodes.trigger?.focus?.() }
+        }
+        const close = () => setMenu(null)
+        const scroll = event => {
+          if (event?.target && menuNodes.popup?.contains?.(event.target)) return
+          setMenu(null)
+        }
+        document.addEventListener('pointerdown', outside)
+        document.addEventListener('keydown', escape)
+        window.addEventListener?.('resize', close)
+        window.addEventListener?.('scroll', scroll, true)
+        return () => {
+          document.removeEventListener('pointerdown', outside)
+          document.removeEventListener('keydown', escape)
+          window.removeEventListener?.('resize', close)
+          window.removeEventListener?.('scroll', scroll, true)
+        }
+      }, [menuOpen])
+      const toggleTaskMode = async () => {
+        if (menuNodes.controller || save.pending || !props.sessionId || switchLocked) return
+        const controller = new AbortController()
+        menuNodes.controller = controller
+        const started = Date.now(), target = !taskMode
+        setSave({ pending: true, visual: target, session: props.sessionId })
+        try {
+          if (taskModeAvailable === false) throw new Error('Task mode unavailable')
+          const response = await fetch(`${BASE}/task-mode`, { method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: props.sessionId, enabled: target }),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) })
+          const data = await response.json()
+          if (!response.ok || data.ok !== true || data.session !== props.sessionId || typeof data.taskMode !== 'boolean') {
+            throw Object.assign(new Error(data.reason ?? data.error ?? '保存失败，请重试'), { lockedError: response.status === 409 })
+          }
+          if (!controller.signal.aborted) { setTaskMode(data.taskMode); setSave({ pending: false }) }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            const failure = { lockedError: error.lockedError === true,
+              errorPollGeneration: error.lockedError ? blockIssuedPolls() : 0 }
+            setSave(previous => ({ ...previous, ...failure }))
+            // Finish the opening transition before restoring the host's actual value.
+            menuNodes.rebound = setTimeout(() => {
+              menuNodes.rebound = null
+              if (!controller.signal.aborted) setSave(previous => ({ ...previous, pending: false, visual: undefined }))
+              if (menuNodes.controller === controller) menuNodes.controller = null
+            }, Math.max(0, 200 - (Date.now() - started)))
+          }
+        } finally {
+          if (menuNodes.controller === controller && menuNodes.rebound === null) menuNodes.controller = null
+        }
+      }
       const [avatarPreview, setAvatarPreview] = React.useState(null)
       const [avatarHover] = React.useState({ timer: null, node: null, inside: false })
       const hideAvatar = () => {
@@ -1114,22 +1247,64 @@ window.__ModuleLoader__.load({
           border: '1px solid var(--dsw-alias-border-l1, #444)', boxShadow: '0 8px 32px rgba(0,0,0,.35)' },
       }, h('img', { src: AVATAR_ORIGINAL, alt: 'pstack 原图动画预览',
         style: { width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0, display: 'block' } })) : null
+      const popup = menuOpen ? h('div', {
+        role: 'dialog', 'aria-label': 'pstack 设置', 'data-pstack-mode-menu': '',
+        ref: node => { menuNodes.popup = node },
+        style: { position: 'fixed', left: menu.left, ...(menu.bottom !== undefined ? { bottom: menu.bottom } : { top: menu.top }), width: menu.width,
+          maxHeight: menu.maxHeight, overflowY: 'auto',
+          boxSizing: 'border-box', padding: 6, borderRadius: 10, zIndex: 2147483646, fontSize: 13,
+          color: 'var(--dsw-alias-label-primary, #eee)', background: 'var(--dsw-alias-bg-layer-2, #252525)',
+          border: '1px solid var(--dsw-alias-border-l1, #414141)', boxShadow: '0 8px 28px rgba(0,0,0,.4)' },
+      }, h('button', {
+        type: 'button', role: 'switch', 'aria-label': '多会话任务模式', 'aria-checked': switchValue,
+        'aria-busy': save.pending, disabled: save.pending || !props.sessionId || switchLocked, onClick: toggleTaskMode,
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16,
+          width: '100%', minHeight: 36, padding: '6px 8px', border: 0, borderRadius: 6,
+          color: 'inherit', background: 'transparent', font: 'inherit', textAlign: 'left',
+          cursor: save.pending ? 'wait' : switchLocked ? 'not-allowed' : 'pointer', opacity: save.pending || switchLocked ? .6 : 1 },
+      }, h('span', null, '多会话任务模式'), h('span', { 'aria-hidden': true,
+        style: { width: 30, height: 18, padding: 2, boxSizing: 'border-box', borderRadius: 10, flexShrink: 0,
+          background: switchValue ? 'var(--dsw-alias-brand-primary, #7daaff)' : 'var(--dsw-alias-label-quaternary, #5a5a5a)' } },
+        h('span', { style: { display: 'block', width: 14, height: 14, borderRadius: '50%', background: '#fff',
+          transform: switchValue ? 'translateX(12px)' : 'translateX(0)', transition: 'transform 120ms ease' } })))) : null
       return h('div', {
         title: '/pstack：多模型协作',
         'data-pstack-mode-mark': '',
         ref: setModeNode,
         style: { display: 'flex', flex: '0 1 auto', width: modeWidth, minWidth: 0, maxWidth: '100%', overflow: 'hidden',
-          flexWrap: 'nowrap', whiteSpace: 'nowrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
+          flexWrap: 'nowrap', whiteSpace: 'nowrap', alignItems: 'center', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
-      h('span', { style: { display: 'inline-flex', flexShrink: 0, whiteSpace: 'nowrap', alignItems: 'center', gap: 6 } },
-      h('span', { title: '', onMouseEnter: showAvatarLater, onMouseLeave: hideAvatar,
+      h('button', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': menuOpen,
+        'aria-label': `${working ? '执行中' : '空闲中'} · pstack 设置`, 'data-pstack-mode-trigger': '',
+        className: 'pstack-mode-trigger',
+        ref: node => { menuNodes.trigger = node },
+        style: { display: 'flex', flex: '1 1 auto', minWidth: 0, width: '100%', boxSizing: 'border-box', overflow: 'hidden',
+          whiteSpace: 'nowrap', textAlign: 'left', alignItems: 'center', gap: 6, font: 'inherit',
+          border: 0, borderRadius: 6, padding: '2px 4px', cursor: 'pointer' },
+        onClick: event => {
+          if (menuOpen) { setMenu(null); return }
+          const rect = event.currentTarget.getBoundingClientRect()
+          const width = window.innerWidth || 1024, height = window.innerHeight || 768
+          const menuWidth = Math.min(260, Math.max(0, width - 16))
+          setMenu({ session: props.sessionId, width: menuWidth,
+            left: Math.max(8, Math.min(rect.left, width - menuWidth - 8)),
+            ...(rect.top >= 88
+              ? { bottom: height - rect.top + 6, maxHeight: Math.max(0, rect.top - 14) }
+              : { top: rect.bottom + 6, maxHeight: Math.max(0, height - rect.bottom - 14) }) })
+        },
+      }, h('span', { title: '', onMouseEnter: showAvatarLater, onMouseLeave: hideAvatar,
         style: { display: 'inline-flex', width: 18, height: 18, flexShrink: 0 } }, h('img', {
         key: 'face',
         src: working ? AVATAR : AVATAR_STILL,
         alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       })),
-      working ? '执行中' : '空闲中'),
+      working ? '执行中' : '空闲中',
+      h('svg', { width: 14, height: 14, viewBox: '1 1 14 14', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+        className: `pstack-mode-chevron${menuOpen ? ' pstack-mode-chevron-open' : ''}`,
+        'data-pstack-mode-chevron': '', style: { flexShrink: 0 } },
+      h('path', { d: 'M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6' })),
       h(ModelName, { label: [execution?.coordinator ?? '', ...(execution?.participants ?? []).map(agent => `${agent.id}:${agent.label}:${agent.route}`)].join('|'),
         route: [execution?.coordinator ? `协调 · ${execution.coordinator}` : '', ...(execution?.participants ?? []).map(agent => `${agent.label} · ${agent.route || '等待模型信息'}`)].filter(Boolean).join('；'),
         content: h('span', { 'data-pstack-execution-line': '', style: { display: 'inline-flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' } },
@@ -1137,8 +1312,9 @@ window.__ModuleLoader__.load({
       ...(execution?.participants ?? []).map(agent => h('span', { key: agent.id, title: agent.route || '等待实际模型信息',
         style: { display: 'inline-flex', flexShrink: 0, alignItems: 'center', gap: 4 } },
         h(ModelLogo, { route: agent.route }),
-        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`))) }),
+        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`))) })),
       preview && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(preview, document.body) : preview,
+      popup && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(popup, document.body) : popup,
       h('style', null, MODEL_NAME_CSS))
     }
 
@@ -1762,6 +1938,34 @@ window.__ModuleLoader__.load({
       return h('span', { 'data-pstack-usage-wrap': 'turn', style: { display: 'inline-flex', alignItems: 'center' } }, pill, renderedPanel)
     }
 
+    /** A todo is a plan item, never evidence that a child agent is running. */
+    function TodoPlanDock(props) {
+      const todos = props.useProjection?.('todos') ?? []
+      const busy = useBusy(props)
+      if (!todos.length) return null
+      const done = todos.filter(item => item.status === 'completed').length
+      const active = busy ? todos.filter(item => item.status === 'in_progress').length : 0
+      const unfinished = todos.length - done
+      const pending = unfinished - active
+      const progress = busy
+        ? [done && `${done} 已完成`, active && `${active} 进行中`, pending && `${pending} 待处理`].filter(Boolean).join(' · ')
+        : unfinished ? `本轮已结束 · ${unfinished} 项计划未完成` : `${done} 已完成`
+      return h('section', { 'data-testid': 'todo-panel', 'data-pstack-todo-plan': '', 'aria-label': '待办计划',
+        style: { boxSizing: 'border-box', width: 'calc(100% - 32px)', maxWidth: 'var(--dsh-composer-card-max-width, 960px)',
+          margin: '0 auto 12px', borderRadius: 14, background: 'rgba(128,128,128,.14)', color: 'inherit' } },
+        h('details', {},
+          h('summary', { style: { padding: '14px 18px', cursor: 'pointer' } },
+            h('strong', {}, '待办计划'), '　', h('span', { role: 'status' }, progress)),
+          !busy && unfinished ? h('p', { style: { margin: '0 18px 8px', opacity: .7 } }, '未完成事项已暂停，等待后续处理；这不是子代理执行队列。') : null,
+          h('ul', { style: { margin: 0, padding: '0 18px 14px 36px', maxHeight: 280, overflowY: 'auto' } },
+            todos.map((item, index) => {
+              const status = !busy && item.status === 'in_progress' ? 'paused' : item.status
+              const label = status === 'completed' ? '已完成' : status === 'in_progress' ? '进行中' : status === 'paused' ? '已暂停' : '待处理'
+              return h('li', { key: index, 'data-status': status, style: { padding: '4px 0', overflowWrap: 'anywhere' } },
+                h('span', { style: { opacity: .65 }, 'aria-label': label }, `${label} · `), item.content)
+            }))))
+    }
+
     const inject = ['slots']
 
     function apply(ctx) {
@@ -1809,6 +2013,9 @@ window.__ModuleLoader__.load({
       seat('conversation.input.left',
         { name: 'conversation.input.left', id: 'dsh-pstack-mode-mark', order: 0 },
         ModeMark)
+      seat('conversation.input.dock',
+        { name: 'conversation.input.dock', id: 'todo', order: 0, priority: -1 },
+        TodoPlanDock)
       seat('conversation.composer.dock',
         { name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -1 },
         ConversationUsagePill)

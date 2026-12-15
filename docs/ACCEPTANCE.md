@@ -40,9 +40,10 @@ macOS 默认读取 `/Applications/DeepSeek Harness.app`。其他安装需设置 
 4. 刷新页面，核对草稿恢复与服务器版本变化提示。
 5. 取消放弃时保留草稿；确认后读取服务器最新值。
 6. 创建真实只读预设代理：允许读取；文件写入、编辑、Shell 写入、提权和继续委派被拒绝。检查文件实际不存在，不把工具成功状态当作沙箱通过。
-7. 运行安装宿主的原生管线测试，核对绑定解析、授权、阶段限额、人工确认和退出。子代理完成数据是确定性后端，不是真实推理。
+7. 创建标准预设的离线真实会话，用原生 `todo_write` 建立 1 个进行中、7 个待处理；故意不再更新清单直接结束本轮，确认八项保留且没有进行中。打开真实侧栏会话，检查面板仅出现一次、标题为“待办计划”、显示“本轮已结束 · 8 项计划未完成”。随后原生工具手动标为完成，确认进行中/待处理归零。
+8. 运行安装宿主的原生管线测试，核对绑定解析、授权、阶段限额、人工确认、退出和 todo 结算。子代理完成数据是确定性后端，不是真实推理。
 
-产物位于 `artifacts/acceptance/<时间>/`：`result.json`、`settings.png`、脱敏 `host.log` 和 `native-pipeline.log`。`PSTACK_ACCEPTANCE_OUTPUT` 可指定目录。失败返回非零；无配置、超时或沙箱不可用不算通过。
+产物位于 `artifacts/acceptance/<时间>/`：`result.json`、`settings.png`、`todo-paused.png`、`todo-completed.png`、脱敏 `host.log` 和 `native-pipeline.log`。`PSTACK_ACCEPTANCE_OUTPUT` 可指定目录。失败返回非零；无配置、超时或沙箱不可用不算通过。
 
 探针仅由脚本在其临时 `DSH_HOME` 挂载，不在产品补丁注册。结束后停止测试宿主、关闭新建浏览器上下文、删除临时 profile；浏览器端点由启动者关闭。
 

@@ -1,0 +1,1062 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
+import { registerConfigRoute } from '../lib/settings-route.mjs'
+import { normalizeConfig } from '../lib/settings.mjs'
+
+async function fixture(t, options = {}) {
+  const cwd = await mkdtemp(join(tmpdir(), 'pstack-tasks-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const calls = [], definitions = new Map(), agents = new Map(), states = new Map()
+  const session = (id, path = cwd) => ({ id, header: { cwd: path, agentPreset: 'fixture' }, active: id === 'root', events: [],
+    append(type, data) { this.active = true; this.events.push({ type, data }) }, snapshotEvents() { return this.events } })
+  const root = { session: session('root') }; agents.set('root', root)
+  states.set('root', { running: false, queue: [], pendingInput: [] })
+  let count = 0
+  const controller = {
+    async create(request) {
+      calls.push(['create', request]); if (options.fail === 'session') throw new Error('session failed')
+      const sessionId = `child-${++count}`; agents.set(sessionId, { session: session(sessionId) }); states.set(sessionId, { running: true, queue: [], pendingInput: [] }); return { sessionId }
+    },
+    async resolveAgent(id) { return agents.has(id) ? { agent: agents.get(id) } : { error: { message: 'session missing' } } },
+    async prompt(request) { calls.push(['prompt', request]); if (options.fail === 'prompt') throw new Error('prompt rejected'); return { accepted: true } },
+    async state({ sessionId }) { return states.get(sessionId) },
+    async wait(request) { calls.push(['wait', request]); const state = states.get(request.sessionId); return { reason: state.pendingInput.length ? 'input-required' : state.running ? 'timeout' : 'idle', state, output: { records: [], truncated: false } } },
+    async cancel(request) { calls.push(['cancel', request]); states.set(request.sessionId, { running: false, queue: [], pendingInput: [] }); return { accepted: true } },
+  }
+  const services = {
+    sessionController: controller,
+    sessions: { get: id => agents.get(id)?.session, flush: async () => {} },
+    tools: { register(definition) { definitions.set(definition.name, { definition, argumentCount: arguments.length }) } },
+    worktrees: { async create(agent, request) {
+      calls.push(['worktree', agent.session.id, request]); if (options.fail === 'worktree') throw new Error('worktree failed')
+      const path = join(cwd, agent.session.id); await mkdir(path)
+      agent.session.header.cwd = path
+      return { path, branch: request.name, baseCommit: 'a'.repeat(40), repositoryRoot: cwd }
+    } },
+  }
+  const deferredServices = {}
+  for (const name of options.deferServices ?? []) {
+    deferredServices[name] = services[name]
+    delete services[name]
+  }
+  const ctx = { get: name => services[name], effect() {} }
+  const runtime = { enabled: true, isActive: session => session.active, execution: () => ({ participants: [] }) }
+  const settings = normalizeConfig({ taskConcurrency: options.concurrency ?? 2 })
+  const make = () => registerWorkspaceTasks(ctx, settings, runtime)
+  const tasks = make()
+  return { tasks, make, root, ctx, runtime, settings, services, deferredServices, calls, definitions, agents, states, cwd }
+}
+const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', writeScopes: ['lib'], base: 'local-base' }
+
+test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
+  const f = await fixture(t)
+  assert.equal(f.definitions.size, 5)
+  for (const { definition, argumentCount } of f.definitions.values()) {
+    assert.equal(typeof definition.output.schema.type, 'string')
+    assert.equal(argumentCount, 1)
+  }
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  for (const { definition } of f.definitions.values()) {
+    await assert.rejects(definition.execute({}, { agent: f.root }), /Task tools require/)
+  }
+  assert.equal(await f.tasks.setEnabled('unknown', true), null)
+  assert.equal(await f.tasks.setEnabled('../escape', true), null)
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  assert.equal(await f.make().isEnabled('root'), true)
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.equal(data.version, 1); assert.equal(data.nextId, 1)
+  assert.equal(f.tasks.visible(f.root), true)
+  f.root.session.active = false
+  assert.equal(f.tasks.visible(f.root), false)
+  await assert.rejects(f.tasks.list(f.root), /Task tools require/)
+})
+
+test('late optional services enable already registered task tools dynamically', async t => {
+  const f = await fixture(t, { deferServices: ['sessionController', 'worktrees', 'sessions'] })
+  assert.deepEqual([...f.definitions.keys()], ['create', 'list', 'get', 'wait', 'cancel'].map(name => `pstack_task_${name}`))
+  assert.equal(f.tasks.enabled, false)
+  assert.equal(f.tasks.visible(f.root), false)
+  for (const { definition } of f.definitions.values()) {
+    await assert.rejects(definition.execute({}, { agent: f.root }), /Task tools require/)
+  }
+
+  Object.assign(f.services, f.deferredServices)
+  let directoryReads = 0
+  f.services.workingDirectory = { get(session) { directoryReads++; return session.header.cwd } }
+  assert.equal(f.tasks.enabled, true)
+  assert.equal(f.tasks.visible(f.root), false)
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal(f.tasks.visible(f.root), true)
+  assert.ok(directoryReads > 0)
+  const task = await f.definitions.get('pstack_task_create').definition.execute(taskArgs, { agent: f.root })
+  assert.equal(task.status, 'running')
+
+  delete f.services.worktrees
+  assert.equal(f.tasks.enabled, false)
+  assert.equal(f.tasks.visible(f.root), false)
+  for (const { definition } of f.definitions.values()) {
+    await assert.rejects(definition.execute({}, { agent: f.root }), /Task tools require/)
+  }
+  f.services.worktrees = f.deferredServices.worktrees
+  assert.equal(f.tasks.enabled, true)
+  assert.equal(f.tasks.visible(f.root), true)
+})
+
+test('unavailable reasons identify missing services without exposing diagnostics', async t => {
+  const f = await fixture(t)
+  assert.equal(f.tasks.unavailableReason(), null)
+  delete f.services.worktrees
+  const reason = f.tasks.unavailableReason()
+  assert.match(reason, /@deepseek-ai\/dsh-experimental-tool-worktree/)
+  assert.match(reason, /install\/enable.*restart DSH/)
+  await assert.rejects(f.tasks.list(f.root), error => {
+    assert.match(error.message, /^Task tools require an active root \/pstack session/)
+    assert.ok(error.message.endsWith(reason))
+    assert.doesNotMatch(error.message, /missingMethods|sessionId|treeCwd/)
+    assert.ok(!error.message.includes(f.cwd))
+    return true
+  })
+  delete f.services.sessionController.wait
+  assert.match(f.tasks.unavailableReason(), /session controller unavailable/)
+  f.runtime.enabled = false
+  assert.match(f.tasks.unavailableReason(), /pstack runtime unavailable/)
+})
+
+test('HTTP task mode reports the missing worktree prerequisite with 503', async t => {
+  const f = await fixture(t, { deferServices: ['worktrees'] }), mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, undefined, f.tasks)
+  let status, value
+  await mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled: true })) } },
+  { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+  assert.equal(status, 503)
+  assert.deepEqual(value, { ok: false, reason: f.tasks.unavailableReason() })
+  assert.match(value.reason, /@deepseek-ai\/dsh-experimental-tool-worktree/)
+  assert.equal(await f.tasks.isEnabled('root'), false)
+})
+
+test('concurrency, base resolution, marker, brief, completion and queue scheduling', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const [a, b, c] = await Promise.all([1, 2, 3].map(() => f.tasks.create(f.root, taskArgs)))
+  assert.equal(a.status, 'running'); assert.equal(b.status, 'running'); assert.equal(c.status, 'queued')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 2)
+  assert.deepEqual(f.calls[0], ['create', { cwd: f.cwd, agentPreset: 'fixture' }])
+  const worktree = f.calls.find(call => call[0] === 'worktree')
+  assert.equal(worktree[2].from, 'local-base'); assert.equal(worktree[2].fetch, false)
+  assert.match(worktree[2].name, /^pstack-[a-z0-9-]+$/)
+  assert.equal(a.baseCommit, 'a'.repeat(40))
+  const marker = JSON.parse(await readFile(join(a.worktreePath, '.pstack/task-session.json'), 'utf8'))
+  assert.deepEqual(marker, { taskId: a.id, coordinatorSessionId: 'root', storePath: join(f.cwd, '.pstack/workspace-tasks/root.json') })
+  const prompt = f.calls.find(call => call[0] === 'prompt')[1]
+  assert.equal(prompt.mode, 'queue'); assert.equal(prompt.sessionId, a.sessionId); assert.ok(prompt.requestId)
+  assert.match(prompt.content[0].text, /Commit all implementation work/)
+  assert.match(prompt.content[0].text, /pstack_verify and pstack_closeout/)
+  assert.match(prompt.content[0].text, /Do not commit .pstack or decisions.tsv/)
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  f.agents.get(a.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  const done = await f.tasks.wait(f.root, { taskId: a.id, timeoutSeconds: 0 })
+  assert.equal(done.status, 'completed')
+  assert.equal((await f.tasks.get(f.root, c.id)).status, 'running')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 3)
+  assert.equal((await f.tasks.list(f.root)).length, 3)
+})
+
+test('wait detects input, cancel retains metadata and resumes queued tasks', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs), b = await f.tasks.create(f.root, taskArgs)
+  f.states.set(a.sessionId, { running: true, queue: [], pendingInput: ['approval'] })
+  assert.equal((await f.tasks.wait(f.root, { taskId: a.id, timeoutSeconds: 1 })).status, 'waiting')
+  assert.equal(f.calls.find(call => call[0] === 'wait')[1].timeoutMs, 1000)
+  assert.equal((await f.tasks.cancel(f.root, a.id)).status, 'cancelled')
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'running')
+  assert.deepEqual(f.calls.find(call => call[0] === 'cancel')[1], { sessionId: a.sessionId })
+  await assert.rejects(f.tasks.get(f.root, 'missing'), /Unknown task/)
+})
+
+for (const failure of ['session', 'worktree', 'prompt']) test(`failed ${failure} startup persists failure`, async t => {
+  const f = await fixture(t, { fail: failure })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  assert.equal(task.status, 'failed'); assert.match(task.error, new RegExp(failure))
+  assert.equal((await f.make().get(f.root, task.id)).status, 'failed')
+})
+
+test('worker markers, subagents and invalid scope are excluded', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  f.root.session.header.origin = 'subagent'
+  assert.equal(f.tasks.visible(f.root), false)
+  await assert.rejects(f.tasks.create(f.root, taskArgs), /Task tools require/)
+  delete f.root.session.header.origin
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['../escape'] }), /relative paths/)
+  await writeFile(join(f.cwd, '.pstack/task-session.json'), '{}')
+  assert.equal(f.tasks.visible(f.root), false)
+  await assert.rejects(f.tasks.setEnabled('root', true), /coordinator/)
+})
+
+test('HTTP task mode contract, authenticated mounts and mode fallback', async t => {
+  const f = await fixture(t), mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, undefined, f.tasks)
+  assert.ok(mounts.every(mount => mount.auth === 'required'))
+  const request = async (url, body, method = 'POST') => {
+    let status, value
+    await mounts[0].handler({ url, method, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+      { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  assert.equal((await request('/api/dsh-pstack/task-mode', {})).status, 400)
+  assert.equal((await request('/api/dsh-pstack/task-mode', { session: 'missing', enabled: true })).status, 404)
+  const result = await request('/api/dsh-pstack/task-mode', { session: 'root', enabled: true })
+  assert.deepEqual(result, { status: 200, value: { ok: true, session: 'root', taskMode: true } })
+  assert.equal((await request('/api/dsh-pstack/mode?session=root', undefined, 'GET')).value.taskMode, true)
+  assert.equal((await request('/api/dsh-pstack/mode', undefined, 'GET')).value.taskMode, false)
+  assert.equal((await request('/api/dsh-pstack/task-mode', { session: 'root', enabled: false, excess: 'x'.repeat(5000) })).status, 413)
+})
+
+test('restart observes child failures and missing services hide tools', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+  f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'model failed' } } } })
+  const restored = await f.make().get(f.root, task.id)
+  assert.equal(restored.status, 'failed'); assert.equal(restored.error, 'model failed')
+  delete f.services.worktrees
+  const unavailable = f.make()
+  assert.equal(unavailable.enabled, false)
+  assert.equal(unavailable.visible(f.root), false)
+})
+
+test('tree cap and queued cancellation preserve branch isolation', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  for (let i = 0; i < 32; i++) await f.tasks.create(f.root, taskArgs)
+  await assert.rejects(f.tasks.create(f.root, taskArgs), /at most 32/)
+  assert.equal((await f.tasks.cancel(f.root, 'task-2')).status, 'cancelled')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1)
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0)
+})
+
+test('wait remains bounded when a state provider ignores cancellation', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  f.services.sessionController.state = () => new Promise(() => {})
+  const start = Date.now()
+  const result = await f.tasks.wait(f.root, { taskId: task.id, timeoutSeconds: 0 })
+  assert.equal(result.id, task.id)
+  assert.ok(Date.now() - start < 1800)
+})
+
+test('taskConcurrency defaults and clamps without a global taskMode', () => {
+  assert.equal(normalizeConfig({}).taskConcurrency, 4)
+  assert.equal(normalizeConfig({ taskConcurrency: 99 }).taskConcurrency, 8)
+  assert.equal(normalizeConfig({ taskConcurrency: -2 }).taskConcurrency, 1)
+  assert.equal(normalizeConfig({ taskConcurrency: 2.8 }).taskConcurrency, 2)
+  assert.equal('taskMode' in normalizeConfig({ taskMode: true }), false)
+})
+
+for (const state of [{ running: true }, { queue: ['prompt'] }, { pendingInput: ['approval'] }]) {
+  test(`coordinator state ${Object.keys(state)[0]} locks changes but permits same-value saves`, async t => {
+    const f = await fixture(t)
+    f.states.set('root', { running: false, queue: [], pendingInput: [], ...state })
+    const lock = await f.tasks.taskSwitchLock('root')
+    assert.equal(lock.locked, true); assert.match(lock.reason, /任务执行中/)
+    assert.equal(await f.tasks.setEnabled('root', false), false)
+    await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+    assert.equal(await f.tasks.isEnabled('root'), false)
+    f.states.set('root', { running: false, queue: [], pendingInput: [] })
+    assert.deepEqual(await f.tasks.taskSwitchLock('root'), { locked: false, reason: '' })
+    assert.equal(await f.tasks.setEnabled('root', true), true)
+    f.states.set('root', { running: false, queue: [], pendingInput: [], ...state })
+    assert.equal(await f.tasks.setEnabled('root', true), true)
+    await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  })
+}
+
+test('participants lock changes, missing snapshots and unknown sessions remain graceful', async t => {
+  const f = await fixture(t)
+  f.runtime.execution = () => ({ participants: [{ id: 'worker' }] })
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal((await f.tasks.taskSwitchLock('unknown')).locked, true)
+  f.runtime.execution = () => ({ participants: [] })
+  f.services.sessionController.state = async () => { throw new Error('unavailable') }
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  f.services.sessionController.state = async () => undefined
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  f.services.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [] })
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  await assert.rejects(f.tasks.setEnabled('root', 'true'), /enabled must be boolean/)
+})
+
+for (const status of ['queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled']) {
+  test(`persisted ${status} tasks ${['completed', 'failed', 'cancelled'].includes(status) ? 'allow' : 'lock'} mode changes`, async t => {
+    const f = await fixture(t)
+    await f.tasks.setEnabled('root', true)
+    const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+    const data = JSON.parse(await readFile(path, 'utf8'))
+    data.tasks = [{ id: 'task-1', status, sessionId: 'persisted-child' }]; data.nextId = 2
+    f.states.set('persisted-child', { running: true, queue: [], pendingInput: [] })
+    await writeFile(path, JSON.stringify(data))
+    const restored = f.make(), expected = !['completed', 'failed', 'cancelled'].includes(status)
+    assert.equal((await restored.taskSwitchLock('root')).locked, expected)
+    assert.equal(await restored.setEnabled('root', true), true)
+    if (expected) await assert.rejects(restored.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+    else assert.equal(await restored.setEnabled('root', false), false)
+  })
+}
+
+test('task creation serializes with toggles while read-only switch snapshots bypass long operations', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  let release, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const create = f.services.sessionController.create
+  f.services.sessionController.create = async request => { entered(); await gate; return create(request) }
+  const creating = f.tasks.create(f.root, taskArgs)
+  await ready
+  const toggling = assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  // Both /mode reads must finish while creation still owns the mutation queue.
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  release(); await creating
+  await toggling
+})
+
+test('HTTP toggle rejects during a long wait instead of taking effect after completion', async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  let release, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.services.sessionController.wait = async () => {
+    entered(); await gate
+    return { reason: 'idle', state: f.states.get(task.sessionId) }
+  }
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  const waiting = f.tasks.wait(f.root, { taskId: task.id, timeoutSeconds: 120 })
+  await ready
+  const bounded = async operation => {
+    let timer
+    try {
+      return await Promise.race([operation, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Toggle queued behind the long wait')), 250)
+      })])
+    } finally { clearTimeout(timer) }
+  }
+  try {
+    assert.equal(await bounded(f.tasks.setEnabled('root', true)), true)
+    let status, value
+    await bounded(mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled: false })) } },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } }))
+    assert.equal(status, 409)
+    assert.equal(value.ok, false)
+    assert.match(value.reason, /任务执行中/)
+    assert.equal(await f.tasks.isEnabled('root'), true)
+  } finally {
+    f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    release(); await waiting
+  }
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal(await f.tasks.setEnabled('root', false), false)
+})
+
+test('HTTP mode reports switch lock and task-mode returns conflict without changing state', async t => {
+  const f = await fixture(t), mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  const request = async (url, body, method = 'POST') => {
+    let status, value
+    await mounts[0].handler({ url, method, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+      { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  f.states.set('root', { running: true, queue: [], pendingInput: [] })
+  const mode = await request('/api/dsh-pstack/mode?session=root', undefined, 'GET')
+  assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+  assert.match(mode.value.taskSwitchLockedReason, /任务执行中/)
+  assert.deepEqual(await request('/api/dsh-pstack/task-mode', { session: 'root', enabled: true }), {
+    status: 409, value: { ok: false, reason: mode.value.taskSwitchLockedReason },
+  })
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  f.states.set('root', { running: false, queue: [], pendingInput: [] })
+  const idle = await request('/api/dsh-pstack/mode?session=root', undefined, 'GET')
+  assert.equal(idle.value.taskSwitchLocked, false); assert.equal(idle.value.taskSwitchLockedReason, '')
+})
+
+test('execution snapshot errors fail closed and participants are rechecked after state reads', async t => {
+  const f = await fixture(t)
+  f.runtime.execution = () => { throw new Error('snapshot failed') }
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  let participants = []
+  f.runtime.execution = () => ({ participants })
+  f.services.sessionController.state = async () => { participants = [{ id: 'new-worker' }]; return { running: false, queue: [], pendingInput: [] } }
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(await f.tasks.isEnabled('root'), false)
+})
+
+test('HTTP mode delivers a locked snapshot even when runtime execution throws', async t => {
+  const f = await fixture(t), mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  f.runtime.execution = () => { throw new Error('snapshot unavailable') }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  let status, value
+  await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+  assert.equal(status, 200)
+  assert.equal(value.execution, null)
+  assert.equal(value.taskSwitchLocked, true)
+  assert.equal(value.taskSwitchLockedReason, '执行状态暂不可确认，暂不能切换多会话任务模式')
+  assert.equal(value.taskMode, false)
+})
+
+test('hung root state reads are bounded, abort their signal and release the queue', async t => {
+  const f = await fixture(t)
+  let signal
+  f.services.sessionController.state = (_request, value) => { signal = value; return new Promise(() => {}) }
+  const start = Date.now()
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.ok(Date.now() - start < 1500); assert.equal(signal.aborted, true)
+  f.services.sessionController.state = async () => ({ running: false, queue: [], pendingInput: [] })
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+})
+
+for (const failure of ['state', 'wait', 'timeout']) test(`observation ${failure} preserves live tasks until polling confirms completion`, async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  const state = f.services.sessionController.state, wait = f.services.sessionController.wait
+  if (failure === 'state') f.services.sessionController.state = async () => { throw new Error('read failed') }
+  if (failure === 'wait') f.services.sessionController.wait = async () => { throw new Error('wait failed') }
+  if (failure === 'timeout') f.services.sessionController.state = () => new Promise(() => {})
+  const result = await f.tasks.wait(f.root, { taskId: task.id, timeoutSeconds: failure === 'wait' ? .01 : 0 })
+  assert.equal(result.status, 'running')
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  f.services.sessionController.state = state; f.services.sessionController.wait = wait
+  f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+  f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  assert.deepEqual(await f.tasks.taskSwitchLock('root'), { locked: false, reason: '' })
+  assert.equal(await f.tasks.setEnabled('root', false), false)
+})
+
+for (const outcome of ['rejected', 'delayed', 'timeout', 'unreadable']) test(`cancellation ${outcome} requires confirmed quiescence`, async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  let reads = 0
+  f.services.sessionController.cancel = async () => ({ accepted: outcome !== 'rejected' })
+  if (outcome === 'delayed') f.services.sessionController.state = async ({ sessionId }) => {
+    if (sessionId !== task.sessionId) return undefined
+    return { running: ++reads < 3, queue: [], pendingInput: [] }
+  }
+  if (outcome === 'unreadable') f.services.sessionController.state = async () => { throw new Error('unreadable') }
+  if (outcome === 'delayed') {
+    assert.equal((await f.tasks.cancel(f.root, task.id)).status, 'cancelled')
+    assert.ok(reads >= 3)
+  } else {
+    await assert.rejects(f.tasks.cancel(f.root, task.id))
+    assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+    await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+    const persisted = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+    assert.equal(persisted.tasks[0].status, 'running')
+  }
+})
+
+test('concurrent cold loads share workspace resolution and retain newly created tasks', async t => {
+  const f = await fixture(t)
+  let release, entered, resolutions = 0
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.services.workingDirectory = { get: session => session.header.cwd,
+    async ensure() { resolutions++; entered(); await gate; return f.cwd } }
+  const polling = f.tasks.isEnabled('root')
+  await ready
+  const enabling = f.tasks.setEnabled('root', true)
+  const snapshot = f.tasks.taskSwitchLock('root')
+  release(); await Promise.all([polling, enabling, snapshot])
+  assert.equal(resolutions, 1)
+  const created = await f.tasks.create(f.root, taskArgs)
+  assert.equal((await f.tasks.get(f.root, created.id)).status, 'running')
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+})
+
+test('failed mode persistence retains cached value and permits a real retry', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const original = await readFile(path, 'utf8')
+  await rm(path); await mkdir(path)
+  await assert.rejects(f.tasks.setEnabled('root', false))
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.deepEqual(await readdir(path), [])
+  assert.equal((await readdir(join(f.cwd, '.pstack/workspace-tasks'))).filter(name => name.endsWith('.tmp')).length, 0)
+  await rm(path, { recursive: true }); await writeFile(path, original)
+  assert.equal(await f.tasks.setEnabled('root', false), false)
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).enabled, false)
+})
+
+test('cold load retains busy admission even when execution ends during workspace resolution', async t => {
+  const f = await fixture(t)
+  let release, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.states.set('root', { running: true, queue: [], pendingInput: [] })
+  f.services.workingDirectory = { get: session => session.header.cwd,
+    async ensure() { entered(); await gate; return f.cwd } }
+  const toggling = assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  await ready
+  f.states.set('root', { running: false, queue: [], pendingInput: [] })
+  release(); await toggling
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  f.services.sessionController.state = async () => { throw new Error('unknown session state') }
+  assert.equal(await f.tasks.setEnabled('unknown', true), null)
+})
+
+for (const source of ['state', 'participants']) test(`execution starting after prepare (${source}) leaves disk and cache unchanged`, async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await f.tasks.setEnabled('root', false)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const directory = join(f.cwd, '.pstack/workspace-tasks')
+  let reads = 0, participants = [], prepared, targetAtCheck
+  f.runtime.execution = () => ({ participants })
+  f.services.sessionController.state = async () => {
+    if (++reads === 3) {
+      targetAtCheck = JSON.parse(await readFile(path, 'utf8')).enabled
+      const temporary = (await readdir(directory)).find(name => name.endsWith('.tmp'))
+      prepared = JSON.parse(await readFile(join(directory, temporary), 'utf8')).enabled
+      if (source === 'participants') participants = [{ id: 'new-worker' }]
+      return { running: source === 'state', queue: [], pendingInput: [] }
+    }
+    return { running: false, queue: [], pendingInput: [] }
+  }
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(reads, 3)
+  assert.equal(targetAtCheck, false)
+  assert.equal(prepared, true)
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).enabled, false)
+  assert.equal((await readdir(directory)).filter(name => name.endsWith('.tmp')).length, 0)
+  participants = []
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).enabled, true)
+})
+
+test('cached live tasks reject admission before a root state read can hide concurrent completion', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  assert.equal(await f.tasks.setEnabled('root', true), true)
+  f.runtime.execution = () => ({ participants: [] })
+  let release, entered, blockRoot = true, rootReads = 0
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.services.sessionController.state = async ({ sessionId }) => {
+    if (sessionId === 'root') {
+      rootReads++
+      if (blockRoot) { entered(); await gate }
+      return { running: false, queue: [], pendingInput: [] }
+    }
+    return f.states.get(sessionId)
+  }
+  const toggling = f.tasks.setEnabled('root', false).then(value => ({ kind: 'accepted', value }),
+    error => ({ kind: 'rejected', code: error.code }))
+  // A missing cache check would enter the gated root read instead of rejecting.
+  const first = await Promise.race([toggling, ready.then(() => ({ kind: 'reading-state' }))])
+  const readsAtAdmission = rootReads
+  try {
+    blockRoot = false
+    f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    assert.deepEqual(await f.tasks.taskSwitchLock('root'), { locked: false, reason: '' })
+  } finally { release() }
+  assert.deepEqual(await toggling, { kind: 'rejected', code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(first.kind, 'rejected')
+  assert.equal(readsAtAdmission, 0)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  const persisted = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.equal(persisted.enabled, true)
+  assert.equal(persisted.tasks[0].status, 'completed')
+})
+
+test('cold admission reserves the queue before state reads so polling cannot erase a live task', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs)
+  const cold = f.make()
+  let release, entered, rootReads = 0
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.runtime.execution = () => ({ participants: [] })
+  f.services.sessionController.state = async ({ sessionId }) => {
+    if (sessionId === 'root') {
+      if (++rootReads === 1) { entered(); await gate }
+      return { running: false, queue: [], pendingInput: [] }
+    }
+    return f.states.get(sessionId)
+  }
+  const toggling = cold.setEnabled('root', false).then(value => ({ value }), error => ({ code: error.code }))
+  await ready
+  let snapshot
+  try {
+    f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    snapshot = await cold.taskSwitchLock('root')
+  } finally { release() }
+  assert.equal(snapshot.locked, true)
+  assert.deepEqual(await toggling, { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(await cold.isEnabled('root'), true)
+  const persisted = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.equal(persisted.enabled, true)
+  assert.equal(persisted.tasks[0].status, 'running')
+  assert.deepEqual(await cold.taskSwitchLock('root'), { locked: false, reason: '' })
+  assert.equal(await cold.isEnabled('root'), true)
+})
+
+test('arrival state rejects promptly behind an older queued operation and never applies later', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await f.tasks.setEnabled('root', false)
+  let release, entered, reads = 0, firstDone = false
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.services.sessionController.state = async () => {
+    if (++reads === 1) { entered(); await gate; return { running: true, queue: [], pendingInput: [] } }
+    return f.states.get('root')
+  }
+  const first = f.tasks.setEnabled('root', true).then(value => ({ value }), error => ({ code: error.code }))
+    .finally(() => { firstDone = true })
+  await ready
+  let timer
+  try {
+    f.states.set('root', { running: true, queue: [], pendingInput: [] })
+    const second = f.tasks.setEnabled('root', true).then(value => ({ value }), error => ({ code: error.code }))
+    const result = await Promise.race([second, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Busy admission waited for the older operation')), 250)
+    })])
+    assert.deepEqual(result, { code: 'PSTACK_TASK_MODE_LOCKED' })
+    assert.equal(firstDone, false)
+    assert.equal(await f.tasks.setEnabled('root', false), false)
+    f.states.set('root', { running: false, queue: [], pendingInput: [] })
+  } finally { clearTimeout(timer); release() }
+  assert.deepEqual(await first, { code: 'PSTACK_TASK_MODE_LOCKED' })
+  // This queued read drains the rejected operation without changing enabled.
+  f.states.set('root', { running: false, queue: [], pendingInput: [] })
+  await assert.rejects(f.tasks.list(f.root), /Task tools require/)
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  assert.equal(JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8')).enabled, false)
+})
+
+test('HTTP mode keeps an isEnabled read failure locked even if its lock retry succeeds', async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const isEnabled = f.tasks.isEnabled
+  let fail = true
+  f.tasks.isEnabled = async id => {
+    if (fail) { fail = false; throw new Error('transient mode read failure') }
+    return isEnabled(id)
+  }
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  const poll = async () => {
+    let status, value
+    await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' },
+      { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    assert.equal(status, 200)
+    return value
+  }
+  const unknown = await poll()
+  assert.equal(unknown.taskSwitchLocked, true)
+  assert.match(unknown.taskSwitchLockedReason, /状态暂不可确认/)
+  const recovered = await poll()
+  assert.equal(recovered.taskMode, true)
+  assert.equal(recovered.taskSwitchLocked, false)
+  assert.equal(recovered.taskSwitchLockedReason, '')
+})
+
+test('arrival sampling calls state synchronously before an already queued idle microtask', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await f.tasks.setEnabled('root', false)
+  let running = true, reads = 0
+  f.services.sessionController.state = () => { reads++; return { running, queue: [], pendingInput: [] } }
+  queueMicrotask(() => { running = false })
+  const toggling = f.tasks.setEnabled('root', true)
+  assert.equal(reads, 1)
+  await assert.rejects(toggling, { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  assert.equal(JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8')).enabled, false)
+})
+
+test('cold toggle immediately rejects behind an older refresh that completes a live task', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, taskArgs), cold = f.make()
+  let release, entered, firstDone = false
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  f.services.workingDirectory = { get: session => session.header.cwd,
+    async ensure() { entered(); await gate; return f.cwd } }
+  const listing = cold.list(f.root).finally(() => { firstDone = true })
+  await ready
+  try {
+    await assert.rejects(cold.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+    assert.equal(firstDone, false)
+    f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+    f.agents.get(task.sessionId).session.events.push({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  } finally { release() }
+  assert.equal((await listing)[0].status, 'completed')
+  assert.equal(await cold.isEnabled('root'), true)
+  assert.equal(JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8')).enabled, true)
+  assert.equal(await cold.setEnabled('root', false), false)
+})
+
+test('a participant arriving in the final-check microtask prevents atomic publication', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await f.tasks.setEnabled('root', false)
+  let reads = 0, queued = false
+  const participants = []
+  f.services.sessionController.state = () => { reads++; return { running: false, queue: [], pendingInput: [] } }
+  f.runtime.execution = () => {
+    const snapshot = { participants: [...participants] }
+    if (reads === 3 && !queued) {
+      queued = true
+      queueMicrotask(() => participants.push({ id: 'just-started' }))
+    }
+    return snapshot
+  }
+  await assert.rejects(f.tasks.setEnabled('root', true), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(queued, true)
+  assert.equal(await f.tasks.isEnabled('root'), false)
+  const directory = join(f.cwd, '.pstack/workspace-tasks')
+  assert.equal(JSON.parse(await readFile(join(directory, 'root.json'), 'utf8')).enabled, false)
+  assert.equal((await readdir(directory)).filter(name => name.endsWith('.tmp')).length, 0)
+})
+
+test('HTTP mode locks a malformed persisted enabled value and recovers after repair', async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const original = await readFile(path, 'utf8')
+  await writeFile(path, JSON.stringify({ ...JSON.parse(original), enabled: 'invalid' }))
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.make())
+  const request = async (url, body, method = 'GET') => {
+    let status, value
+    await mounts[0].handler({ url, method,
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  const unknown = await request('/api/dsh-pstack/mode?session=root')
+  assert.equal(unknown.status, 200)
+  assert.equal(unknown.value.taskSwitchLocked, true)
+  assert.match(unknown.value.taskSwitchLockedReason, /状态暂不可确认/)
+  assert.equal((await request('/api/dsh-pstack/task-mode', { session: 'root', enabled: false }, 'POST')).status, 503)
+  await writeFile(path, original)
+  const recovered = await request('/api/dsh-pstack/mode?session=root')
+  assert.equal(recovered.value.taskMode, true)
+  assert.equal(recovered.value.taskSwitchLocked, false)
+})
+
+for (const absence of ['missing', 'undefined', 'null']) test(`HTTP mode locks ${absence} coordinator state and task-mode refuses changes`, async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const original = await readFile(path, 'utf8')
+  const state = f.services.sessionController.state
+  if (absence === 'missing') delete f.services.sessionController.state
+  else f.services.sessionController.state = () => absence === 'null' ? null : undefined
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  const request = async (url, body, method = 'GET') => {
+    let status, value
+    await mounts[0].handler({ url, method,
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  const mode = await request('/api/dsh-pstack/mode?session=root')
+  assert.equal(mode.status, 200)
+  assert.equal(mode.value.taskMode, absence !== 'missing')
+  assert.equal(mode.value.taskSwitchLocked, true)
+  assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+  const toggle = await request('/api/dsh-pstack/task-mode', { session: 'root', enabled: false }, 'POST')
+  assert.equal(toggle.status, absence === 'missing' ? 503 : 409)
+  assert.equal(toggle.value.ok, false)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal(await readFile(path, 'utf8'), original)
+  f.services.sessionController.state = state
+  assert.equal((await request('/api/dsh-pstack/mode?session=root')).value.taskSwitchLocked, false)
+})
+
+for (const [label, snapshot] of Object.entries({
+  empty: {}, missingRunning: { queue: [], pendingInput: [] }, missingQueue: { running: false, pendingInput: [] },
+  missingPending: { running: false, queue: [] }, invalidRunning: { running: 'false', queue: [], pendingInput: [] },
+  invalidQueue: { running: false, queue: {}, pendingInput: [] }, invalidPending: { running: false, queue: [], pendingInput: '' },
+})) test(`malformed coordinator snapshot ${label} locks HTTP mode and leaves the store unchanged`, async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+  f.services.sessionController.state = () => snapshot
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  let status, value
+  const response = { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } }
+  await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' }, response)
+  assert.equal(status, 200); assert.equal(value.taskSwitchLocked, true)
+  assert.match(value.taskSwitchLockedReason, /状态暂不可确认/)
+  await mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled: false })) } }, response)
+  assert.equal(status, 409)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal(await readFile(path, 'utf8'), original)
+})
+
+for (const unavailable of ['missing', 'setEnabled', 'isEnabled', 'taskSwitchLock', 'disabled', 'resolution']) {
+  test(`unavailable task capability ${unavailable} locks mode and rejects mutations`, async t => {
+    const f = await fixture(t), mounts = []
+    await f.tasks.setEnabled('root', true)
+    const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+    let tasks = f.tasks
+    if (unavailable === 'missing') tasks = undefined
+    else if (unavailable === 'disabled') tasks = { ...f.tasks, enabled: false }
+    else if (unavailable === 'resolution') {
+      tasks = f.make()
+      delete f.services.sessionController; delete f.services.sessions
+      assert.equal((await tasks.taskSwitchLock('root')).locked, true)
+    } else tasks = { ...f.tasks, [unavailable]: undefined }
+    f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+    registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, tasks)
+    let status, value
+    const response = { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } }
+    await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' }, response)
+    assert.equal(status, 200); assert.equal(value.taskSwitchLocked, true)
+    assert.equal(value.taskModeAvailable, false)
+    assert.match(value.taskSwitchLockedReason, /状态暂不可确认/)
+    await mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled: false })) } }, response)
+    assert.equal(status, 503)
+    assert.equal(await f.tasks.isEnabled('root'), true)
+    assert.equal(await readFile(path, 'utf8'), original)
+  })
+}
+
+test('HTTP mode locks participants appearing in its final execution snapshot', async t => {
+  const f = await fixture(t), mounts = []
+  let reads = 0
+  f.runtime.execution = () => ({ participants: ++reads < 3 ? [] : [{ id: 'new-worker' }] })
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+  let status, value
+  await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+  assert.equal(status, 200)
+  assert.equal(reads, 3)
+  assert.equal(value.execution.participants.length, 1)
+  assert.equal(value.taskSwitchLocked, true)
+  assert.match(value.taskSwitchLockedReason, /任务执行中/)
+})
+
+for (const [label, snapshot] of Object.entries({ missing: undefined, null: null, empty: {}, object: { participants: {} }, string: { participants: 'worker' } })) {
+  test(`unavailable execution snapshot ${label} locks HTTP mode and preserves enabled state`, async t => {
+    const f = await fixture(t), mounts = []
+    await f.tasks.setEnabled('root', true)
+    const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+    if (label === 'missing') delete f.runtime.execution
+    else f.runtime.execution = () => snapshot
+    f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+    registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+    let status, value
+    const response = { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } }
+    await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' }, response)
+    assert.equal(status, 200); assert.equal(value.execution, null); assert.equal(value.taskSwitchLocked, true)
+    assert.match(value.taskSwitchLockedReason, /状态暂不可确认/)
+    await mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled: false })) } }, response)
+    assert.equal(status, 409)
+    assert.equal(await f.tasks.isEnabled('root'), true)
+    assert.equal(await readFile(path, 'utf8'), original)
+  })
+}
+
+for (const disappearance of ['services', 'not-found', 'exception', 'resolver']) {
+  test(`cached coordinator ${disappearance} is revalidated before mode changes or same-value saves`, async t => {
+    const f = await fixture(t), mounts = []
+    await f.tasks.setEnabled('root', true)
+    const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+    const controller = f.services.sessionController, sessions = f.services.sessions, resolve = controller.resolveAgent
+    delete f.services.sessions
+    if (disappearance === 'services') delete f.services.sessionController
+    else if (disappearance === 'not-found') controller.resolveAgent = async () => ({ error: { message: 'gone' } })
+    else if (disappearance === 'exception') controller.resolveAgent = async () => { throw new Error('resolution failed') }
+    else delete controller.resolveAgent
+    f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+    registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, f.tasks)
+    let status, value
+    const response = { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } }
+    await mounts[0].handler({ url: '/api/dsh-pstack/mode?session=root', method: 'GET' }, response)
+    assert.equal(status, 200); assert.equal(value.taskSwitchLocked, true)
+    assert.match(value.taskSwitchLockedReason, /状态暂不可确认/)
+    for (const enabled of [false, true]) {
+      await mounts[0].handler({ url: '/api/dsh-pstack/task-mode', method: 'POST',
+        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled })) } }, response)
+      assert.equal(status, 409)
+      await assert.rejects(f.tasks.setEnabled('root', enabled), { code: 'PSTACK_TASK_MODE_LOCKED' })
+    }
+    assert.equal(await f.tasks.isEnabled('root'), true)
+    assert.equal(await readFile(path, 'utf8'), original)
+    f.services.sessionController = controller; f.services.sessions = sessions; controller.resolveAgent = resolve
+    assert.equal(await f.tasks.setEnabled('root', true), true)
+    assert.equal((await f.tasks.taskSwitchLock('root')).locked, false)
+    assert.equal(await f.tasks.setEnabled('root', false), false)
+  })
+}
+
+test('an execution snapshot becoming malformed in the final microtask prevents publication', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  let reads = 0, invalid = false
+  f.services.sessionController.state = () => { reads++; return { running: false, queue: [], pendingInput: [] } }
+  f.runtime.execution = () => {
+    if (invalid) return {}
+    if (reads === 3) queueMicrotask(() => { invalid = true })
+    return { participants: [] }
+  }
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+  await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+  assert.equal(invalid, true)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  assert.equal(await readFile(path, 'utf8'), original)
+  assert.equal((await readdir(join(f.cwd, '.pstack/workspace-tasks'))).some(name => name.endsWith('.tmp')), false)
+})
+
+function taskRoute(f, tasks = f.tasks) {
+  const mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, f.runtime, tasks)
+  return async (url = '/api/dsh-pstack/mode?session=root', body) => {
+    let status, value
+    await mounts[0].handler({ url, method: body ? 'POST' : 'GET',
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+    { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+}
+
+for (const cached of [false, true]) for (const identity of ['different', 'empty', 'header']) {
+  test(`${cached ? 'cached' : 'cold'} coordinator rejects ${identity} resolved identity`, async t => {
+    const f = await fixture(t)
+    await f.tasks.setEnabled('root', true)
+    const tasks = cached ? f.tasks : f.make(), path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+    const original = await readFile(path, 'utf8'), resolve = f.services.sessionController.resolveAgent
+    delete f.services.sessions
+    f.services.sessionController.resolveAgent = async () => ({ agent: { session:
+      identity === 'different' ? { ...f.root.session, id: 'other' } : identity === 'empty' ? {} : { id: 'root' } } })
+    const request = taskRoute(f, tasks), mode = await request()
+    assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+    assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+    for (const enabled of [false, true]) {
+      const result = await request('/api/dsh-pstack/task-mode', { session: 'root', enabled })
+      assert.ok([409, 503].includes(result.status))
+    }
+    assert.equal(await readFile(path, 'utf8'), original)
+    assert.equal(await f.tasks.isEnabled('root'), true)
+    f.services.sessionController.resolveAgent = resolve
+    assert.equal(await tasks.setEnabled('root', false), false)
+  })
+}
+
+test('cached changes and same-value saves use the freshly resolved session role', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+  delete f.services.sessions
+  f.services.sessionController.resolveAgent = async () => ({ agent: { session: {
+    ...f.root.session, header: { ...f.root.session.header, origin: 'subagent' },
+  } } })
+  for (const enabled of [false, true]) await assert.rejects(f.tasks.setEnabled('root', enabled), /only in coordinator/)
+  assert.equal(await readFile(path, 'utf8'), original)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+})
+
+for (const [label, value] of Object.entries({ undefined: undefined, null: null, number: 0, string: 'true', object: {} })) {
+  test(`HTTP mode locks non-boolean isEnabled result ${label}`, async t => {
+    const f = await fixture(t), request = taskRoute(f, { ...f.tasks, isEnabled: async () => value })
+    const mode = await request()
+    assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+    assert.equal(mode.value.taskModeAvailable, true)
+    assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+  })
+}
+
+for (const [label, value] of Object.entries({ undefined: undefined, null: null, empty: {}, wrongType: { locked: 'false' },
+  missingReason: { locked: true }, emptyReason: { locked: true, reason: '' }, whitespace: { locked: true, reason: ' ' }, numberReason: { locked: true, reason: 1 },
+})) test(`HTTP mode locks malformed taskSwitchLock result ${label}`, async t => {
+  const f = await fixture(t), request = taskRoute(f, { ...f.tasks, taskSwitchLock: async () => value })
+  const mode = await request()
+  assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+  assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+})
+
+for (const id of ['', '../escape', 'a b']) test(`HTTP mode locks invalid session id ${JSON.stringify(id)}`, async t => {
+  const f = await fixture(t)
+  let calls = 0
+  const request = taskRoute(f, { ...f.tasks, isEnabled() { calls++; return false }, taskSwitchLock() { calls++; return { locked: false, reason: '' } } })
+  const mode = await request(`/api/dsh-pstack/mode?session=${encodeURIComponent(id)}`)
+  assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+  assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+  assert.equal(calls, 0)
+})
+
+for (const phase of ['resolve', 'ensure-resolve', 'ensure']) test(`hung cold ${phase} is bounded and releases the mutation queue for recovery`, { timeout: 6000 }, async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const tasks = f.make(), path = join(f.cwd, '.pstack/workspace-tasks/root.json'), original = await readFile(path, 'utf8')
+  const resolve = f.services.sessionController.resolveAgent
+  let ensureSignal
+  if (phase === 'resolve') delete f.services.sessions
+  if (phase !== 'ensure') f.services.sessionController.resolveAgent = () => new Promise(() => {})
+  if (phase !== 'resolve') f.services.workingDirectory = {
+    get: session => session.header.cwd,
+    ensure: phase === 'ensure' ? (_agent, signal) => { ensureSignal = signal; return new Promise(() => {}) } : async () => f.cwd,
+  }
+  const request = taskRoute(f, tasks)
+  const within = async action => {
+    let timer
+    try { return await Promise.race([action(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Cold lookup exceeded bound')), 1800) })]) }
+    finally { clearTimeout(timer) }
+  }
+  const mode = await within(() => request())
+  assert.equal(mode.status, 200); assert.equal(mode.value.taskSwitchLocked, true)
+  assert.equal(mode.value.taskModeAvailable, true)
+  assert.match(mode.value.taskSwitchLockedReason, /状态暂不可确认/)
+  const toggle = await within(() => request('/api/dsh-pstack/task-mode', { session: 'root', enabled: false }))
+  assert.ok([409, 503].includes(toggle.status))
+  assert.equal(await readFile(path, 'utf8'), original)
+  assert.equal(await f.tasks.isEnabled('root'), true)
+  if (phase === 'ensure') assert.equal(ensureSignal.aborted, true)
+  f.services.sessionController.resolveAgent = resolve
+  delete f.services.workingDirectory
+  assert.equal(await within(() => tasks.isEnabled('root')), true)
+  assert.equal(await within(() => tasks.setEnabled('root', false)), false)
+})

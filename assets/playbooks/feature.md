@@ -4,7 +4,7 @@
 
 1. **Trace the affected subsystem** before deciding anything. Read the callers, the types, and the tests that already touch this area.
 2. **Settle the shape first** with the `architect` skill. Sketch two different shapes for the change (types, signatures, module boundaries) and pick the one where each piece of state has one owner, each task has one way to do it, and callers need to know least. If the shape is contested or the surface is large, run both candidates as throwaway prototypes and compare, instead of arguing from inspection.
-3. **Write the throughput checkpoint** as four todo items. A dimension that genuinely does not apply keeps its item with `n/a: <reason>` rather than being dropped:
+3. **Write the throughput checkpoint** as four planning notes, not pending todo items. Keep `todo_write` for executable actions with a done predicate. A dimension that does not apply is recorded as `n/a: <reason>`:
    - **Blocking first steps.** Gates that must pass before any fan-out.
    - **Independent workstreams.** Disjoint files, services, or layers parallelize. Shared writes serialize.
    - **Shared mutable state.** Default to splitting the target instead of serializing. Serialize only for a real invariant.
@@ -18,3 +18,5 @@
 Code-coupled work (one feature, one migration) goes to a single owner with the checkpoint inline. That owner fans out internally after the blocking phase. Parent-level fan-out is for slices producing independent artifacts: audits, cross-subsystem investigations, competing experiments.
 
 **Reply:** what you built, the shape you chose and why, the throughput checkpoint, and any open decisions. Alternatives go in a table.
+
+**Plan closeout (required):** Before `pstack_closeout`, `/pstack-off`, or the final reply, call `todo_write` with the complete current list. Only verified finished work is `completed`; unfinished or blocked work stays `pending` with an explanation. Explicitly name cancelled work before removing it. Leave no `in_progress` item when stopping, and never clear the panel by inventing completion.

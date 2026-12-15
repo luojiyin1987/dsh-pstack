@@ -21,6 +21,7 @@ import { registerModeTracking } from './lib/mode-state.mjs'
 import { registerCollaboration } from './lib/collaboration.mjs'
 import { registerSessionRuntime } from './lib/session-runtime.mjs'
 import { registerDelegation } from './lib/delegation.mjs'
+import { registerWorkspaceTasks } from './lib/workspace-tasks.mjs'
 import { scanLocalClis } from './lib/detect-models.mjs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -101,6 +102,7 @@ export const Config = schema === undefined
     exitCompactMinTokens: schema.number().min(0).default(8000)
       .description('退出模式时触发原生压缩的历史 Token 门槛，不计系统提示。默认 8000；短对话不付摘要成本。'),
     humanConfirmation: schema.boolean().default(false).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
+    taskConcurrency: schema.number().min(1).max(8).default(4).description('多会话任务并发数，整数 1–8；任务模式通过会话开关单独开启。'),
     discussionAgents: schema.number().min(1).max(5).default(3).description('每阶段参与 Agent 的人数上限，整数 1–5，默认 3；工作阶段默认使用上限，独立评审阶段默认 1。'),
     efforts: schema
       .object(
@@ -260,7 +262,8 @@ export function apply(ctx, config) {
   const runtime = registerSessionRuntime(ctx, settings, entryAuthorization)
   const collaboration = registerCollaboration(ctx, { ...settings, runtime })
   registerDelegation(ctx, runtime)
+  const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   const nativeExit = registerExitCommand(ctx, settings)
   ctx.skills.registerProvider(() => createProvider(ctx, settings, nativeExit, collaboration, runtime))
-  registerConfigRoute(ctx, settings, collaboration, runtime)
+  registerConfigRoute(ctx, settings, collaboration, runtime, tasks)
 }

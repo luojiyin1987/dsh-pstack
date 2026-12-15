@@ -96,6 +96,18 @@ Roles can also use `cli:<id>` with a discovered executable or explicit path over
 
 Prefer `pstack_subagent(binding, description, prompt)` with an optional name, eligible route and explicit fallback reason. It prepares the binding internally and dispatches through the native DSH policy/approval/guard pipeline. Default `access=read-only` selects an isolated research preset that refuses writes, escalation and further delegation. Implementation must explicitly choose `access=workspace-write`, retaining the parent's native preset and permissions without widening them. Missing native support fails visibly. The manual preflight procedure below remains available for diagnosis and legacy callers.
 
+## Multi-session task mode
+
+In an active root `/pstack` session, open the composer pstack status menu and enable multi-session task mode. The switch is off by default and saved per coordinator session. Install and enable the DSH worktree bundle (`@deepseek-ai/dsh-experimental-tool-worktree`), then restart DSH before enabling it. A local Git workspace and the DSH session controller are also required.
+
+Each task runs in an independent Session with its own Git worktree and branch. Only the coordinator manages tasks; workers can delegate through `pstack_subagent` but cannot create more tasks. Workers commit their implementation, leave branches and worktrees for review, and never push or auto-merge.
+
+1. Split independent changes into scoped briefs and call `pstack_task_create` with a title, prompt, optional relative `writeScopes` and local Git `base` revision (default `HEAD`).
+2. Use `pstack_task_list` and `pstack_task_get` to inspect status, branch metadata and errors; `pstack_task_wait` observes progress with a timeout of at most 120 seconds.
+3. Use `pstack_task_cancel` to cancel queued or active work. Review task commits, run integrated checks and explicitly integrate the chosen branches.
+
+`taskConcurrency` allows 1–8 simultaneous tasks (default 4); excess work queues, and each coordinator tree supports at most 32 tasks. List/get/wait calls refresh status and admit queued tasks as slots free up. Cancellation retains branch metadata. Task execution errors are stored on the task; enabling the mode returns HTTP 503 with a concise reason when a prerequisite is missing. A missing worktree service names the bundle and requests installation/enabling plus a DSH restart. Inactive coordinators, task workers and subagents receive the task-tool guard error. Registered tools still enforce these checks when executed.
+
 ## Collaboration and delivery
 
 ### Participants and user confirmation
@@ -131,3 +143,9 @@ The pstack execution mark separates the coordinator from active workers and show
 While the pstack avatar is animated, hovering its small icon continuously for five seconds opens a floating preview of the full original GIF of up to 200px, using a separate uncropped source rather than upscaling the circular thumbnail. Leaving the icon closes it immediately; each re-entry starts a new five-second wait. Idle avatars do not open it. Task completion, mode exit, session changes and scrolling clear the preview.
 
 The composer pstack status stays on one line. The avatar and execution state remain fixed while coordinator and worker details fill the remaining width and scroll only when they overflow. Hovering the text pauses scrolling. Only the plugin element is sized; surrounding controls are measured without changing host layout styles.
+
+### Todo plans and execution status
+
+The “待办计划” panel reads the host's `todo_write` projection; it is not a child-agent queue. When the agent is idle, it shows that the turn ended and how many plan items remain unfinished. Turn end, `pstack_closeout`, and `/pstack-off` return stale `in_progress` items to `pending`, preserving their content and completed items. The current host has no paused/cancelled todo enum.
+
+Before delivery, reconcile the complete list with `todo_write`: mark only proven work completed, explain unfinished work, and disclose cancellations before removing them. An unfinished plan makes `pstack_closeout` return `NOT_VERIFIED`; updating the list and retrying clears that derived warning. The panel uses the public slot API without modifying the installed host.

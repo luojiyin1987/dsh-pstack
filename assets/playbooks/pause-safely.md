@@ -8,3 +8,5 @@
 4. Write the resume note off-context. Capture intent, what you were doing, progress and what's verified, current state, next steps, key files, and gotchas. For the compaction trigger write it to a file like `/tmp/<slug>-resume.md`. If a show-me-your-work trail exists, point at it instead of duplicating it.
 
 **Reply:** where you are in the loop, what's on disk versus still in your head (paths, no diff dumps), the commits you made and whether the tree is clean, and the first action on resume. This is a pause, not a final report.
+
+**Plan closeout (required):** Before `pstack_closeout`, `/pstack-off`, or the final reply, call `todo_write` with the complete current list. Only verified finished work is `completed`; unfinished or blocked work stays `pending` with an explanation. Explicitly name cancelled work before removing it. Leave no `in_progress` item when stopping, and never clear the panel by inventing completion.

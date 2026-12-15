@@ -41,7 +41,7 @@ Read a playbook before working its steps. Read a skill body before routing to it
    nonempty pool whose entries are blocked. Never drop provider/model after a
    rejection to hide inherited execution. A deliberate single-model substitute
    needs a public reason recorded with `fallbackReason`; it never grants access.
-2. Match the task to a playbook, copy its steps into `todo_write` verbatim, and work the list top to bottom.
+2. Match the task to a playbook and turn its applicable steps into concrete `todo_write` items. Keep design notes and non-actions out of the list. Update the complete list as each step changes; do not leave the initial snapshot untouched until the end.
 3. Name each principle that changed a decision, and the specific choice it changed. Cite only principles whose leaf you read in this session.
 4. Route to a skill by name when a step needs one, by reading its body from the table below. `/pstack` enters this workflow and `/pstack-off` exits through the host command. The remaining skills are files, not commands, so read their bodies from disk.
 
@@ -66,6 +66,7 @@ A request that matches no playbook is not a reason to improvise silently. Say wh
   If tools are unavailable, say so and report the independent gate unverified;
   never replace it with a prose assertion. Read-only work that changes no source
   can close without a code review, but must not claim code was delivered.
+- **Reconcile the plan before delivery.** Before `pstack_closeout`, `/pstack-off`, or a final reply, use `todo_write` to replace the complete list with the actual state. Mark only proven work `completed`. Keep blocked or unfinished work `pending` and explain why; explicitly cancelled work must be named in the final reply before removing it from the list. Never mark every item complete merely to clear the panel. Do not leave an `in_progress` item behind when work stops. The host has no cancelled/paused todo status: pstack returns stale active items to `pending`, preserves their content, and reports an unfinished plan as `NOT_VERIFIED`. A todo is a plan item, not a child agent. Verification and writing a final reply are delivery gates, not pretend completed implementation steps.
 - **Small units, each ending in a check.** Build, verify, commit, then start the next unit.
 - **Delete before you add.** The smallest change that solves the problem wins; a diff that does not lower reader load somewhere gets reverted.
 - **Never hand the human a check you can run.** Run it, paste the output.
@@ -153,6 +154,12 @@ Delegate the work, own the result. You review every diff and write the summary.
 - **When `team_task_create` exists, register the slice before spawning.** Create the task, give the child a `name`, then `team_task_update` to reassign it to that name. Call `team_task_list` before waiting: an unowned pending task is one nobody will ever run, so reassign it or delete it instead of waiting on it. No team tools in this build means skip all of this and delegate directly.
 - Workers report `PASS`, `ISSUES`, or `BLOCKED` with evidence. A worker that can prove a defect lists every defect it can prove, not the first.
 - Resolve delegation using the shared [routing policy](references/models.md). Pass the preflight invocation unchanged; omit selection fields only for a deliberate inherited result.
+
+## Multi-session tasks
+
+Enable multi-session task mode in the composer pstack status menu for the coordinator session. It requires the DSH worktree bundle (`@deepseek-ai/dsh-experimental-tool-worktree`) installed and enabled, followed by a DSH restart.
+
+Use `pstack_task_create`, `pstack_task_list`, `pstack_task_get`, `pstack_task_wait` and `pstack_task_cancel` to split independent work. Each task gets its own Session, Git worktree and branch. Only the active root coordinator may manage tasks; task workers may use `pstack_subagent` but may not create more tasks. Workers commit implementation on their branches and never push or auto-merge. Review those commits and integrate them explicitly from the coordinator. `taskConcurrency` controls simultaneous tasks (1–8, default 4); each coordinator tree holds at most 32 tasks.
 
 ## Show the collaboration
 

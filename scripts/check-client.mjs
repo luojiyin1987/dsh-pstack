@@ -108,6 +108,11 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
   let timerId = 0
   const observers = []
   const pluginCleanups = []
+  const listeners = new Map()
+  const events = {
+    addEventListener: (name, callback) => { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(callback) },
+    removeEventListener: (name, callback) => listeners.get(name)?.delete(callback),
+  }
   const head = {
     children: [],
     appendChild(node) { this.children.push(node); node.parentNode = this },
@@ -133,6 +138,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
   const sandbox = {
     window: {
       getComputedStyle: node => node.computedStyle ?? { display: 'block' },
+      ...events, innerWidth: 1024, innerHeight: 768,
       __ModuleLoader__: { load: ({ id, factory }) => {
         if (id !== PACKAGE_NAME) throw new Error(`Client module ${id} does not match installed package ${PACKAGE_NAME}`)
         sandbox.loaded = factory((name) => (name === 'react' ? react : name === 'react-dom' ? reactDom : {}))
@@ -141,8 +147,17 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         setItem: (key, value) => notes.set(key, value), removeItem: key => notes.delete(key) },
       confirm: () => host.confirmDiscard !== false,
     },
-    console: { info: () => {}, error: () => {}, warn: () => {} },
+    console: { info: () => {}, error: (...args) => { host.consoleErrors = [...(host.consoleErrors ?? []), args] }, warn: () => {} },
     fetch: async (url, options) => {
+      if (String(url).includes('/mode?') && host.modeResponse) return host.modeResponse()
+      if (String(url).endsWith('/task-mode')) {
+        const request = JSON.parse(options.body)
+        host.taskModePosts = [...(host.taskModePosts ?? []), { ...request, credentials: options.credentials, method: options.method }]
+        await host.taskModeWait?.()
+        if (host.rejectTaskMode) return { ok: false, status: host.rejectTaskModeStatus ?? 503, json: async () => ({ ok: false, reason: 'Task mode save failed' }) }
+        host.taskMode = request.enabled
+        return { ok: true, json: async () => ({ ok: true, session: request.session, taskMode: host.taskMode }) }
+      }
       if (String(url).includes('/usage')) {
         if (host.rejectUsage) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'no session query service' }) }
         return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(host.usage ?? USAGE_PAYLOAD)) }
@@ -171,7 +186,9 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         ? { ok: true, group: JSON.parse(JSON.stringify(host.collaboration ?? null)) }
         : String(url).includes('/audit') ? { ok: true, audit: JSON.parse(JSON.stringify(host.audit ?? null)) }
         : String(url).includes('/mode')
-        ? { ok: true, mode: host.mode ?? '', known: host.mode !== undefined, execution: host.execution ?? null, asked: 'fixture', onRecord: [] }
+        ? { ok: true, mode: host.mode ?? '', known: host.mode !== undefined, execution: host.execution ?? null, taskMode: host.taskMode === true,
+          taskModeAvailable: host.taskModeAvailable !== false,
+          taskSwitchLocked: host.taskSwitchLocked === true, taskSwitchLockedReason: host.taskSwitchLockedReason ?? '', asked: 'fixture', onRecord: [] }
         : String(url).includes('/models')
         ? {
           ok: true,
@@ -191,8 +208,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
       observe() {}
       disconnect() { this.disconnected = true }
     },
-    document: minimalDocument ? { body: {} } : {
-      body: {}, head, createElement: tagName => ({ tagName, textContent: '', id: '' }),
+    document: minimalDocument ? { body: {}, ...events } : {
+      ...events, body: {}, head, createElement: tagName => ({ tagName, textContent: '', id: '' }),
     },
     setTimeout: (callback, delay = 0) => { timers.set(++timerId, callback); deadlines.set(timerId, clockTime + delay); return timerId },
     clearTimeout: id => { deadlines.delete(id); timers.delete(id) },
@@ -219,6 +236,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     notes,
     observers,
     styles: head.children,
+    dispatch: (name, event) => [...(listeners.get(name) ?? [])].forEach(callback => callback(event)),
+    listenerCount: () => [...listeners.values()].reduce((sum, entries) => sum + entries.size, 0),
     dispose: () => { pluginCleanups.forEach(cleanup => cleanup?.()) },
     poll: () => { const callbacks = [...timers.values()]; timers.clear(); deadlines.clear(); callbacks.forEach(run => run()) },
     advanceTime: ms => {
@@ -583,6 +602,161 @@ if (card !== undefined) {
   if (instance.timerCount() !== 0) failures.push('unmount left an avatar hover timer')
 }
 
+// Task mode belongs to the current conversation, and leaves the pstack gate alone.
+{
+  const host = { mode: 'on', taskMode: false }
+  const instance = loadClient({ host }), mark = instance.seats['dsh-pstack-mode-mark']
+  const props = { sessionId: 'task-session', input: { draft: '' } }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const render = () => instance.render(mark, props)
+  const find = predicate => nodes(render()).find(predicate)
+  const trigger = () => find(node => node.props?.['data-pstack-mode-trigger'] === '')
+  const chevron = () => nodes(trigger()).find(node => node.props?.['data-pstack-mode-chevron'] === '')
+  const control = () => find(node => node.props?.role === 'switch')
+  let triggerRect = { left: 1000, top: 740, bottom: 760 }
+  const target = { getBoundingClientRect: () => triggerRect, contains: value => value === target }
+  const open = () => { trigger().props.ref(target); trigger().props.onClick({ currentTarget: target }); render() }
+  render(); await instance.settle()
+  if (trigger()?.type !== 'button' || trigger().props['aria-haspopup'] !== 'dialog' || trigger().props['aria-expanded'] !== false) failures.push('task menu trigger lacks button semantics')
+  if (trigger()?.props.className !== 'pstack-mode-trigger' || 'background' in trigger().props.style || 'color' in trigger().props.style) failures.push('task menu trigger overrides its interaction styles')
+  const closedChevron = chevron()
+  if (closedChevron?.type !== 'svg' || closedChevron.props.className !== 'pstack-mode-chevron'
+    || closedChevron.props.width !== 14 || closedChevron.props.height !== 14 || closedChevron.props.viewBox !== '1 1 14 14'
+    || closedChevron.props.fill !== 'none' || closedChevron.props.stroke !== 'currentColor' || closedChevron.props.strokeWidth !== 1.2
+    || closedChevron.props.strokeLinecap !== 'round' || closedChevron.props.strokeLinejoin !== 'round'
+    || closedChevron.props['aria-hidden'] !== 'true' || closedChevron.props.style?.flexShrink !== 0
+    || closedChevron.children[0]?.props.d !== 'M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6') failures.push('task menu trigger lacks its closed decorative chevron')
+  const modeStyles = nodes(render()).filter(node => node.type === 'style').flatMap(node => node.children).join('\n')
+  if (!/\.pstack-mode-chevron\s*\{\s*flex: 0 0 auto;\s*color: var\(--dsw-alias-label-caption, currentColor\);\s*transition: transform 120ms ease;\s*\}/.test(modeStyles)
+    || !/\.pstack-mode-chevron-open\s*\{\s*transform: rotate\(180deg\);\s*\}/.test(modeStyles)
+    || !/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.pstack-mode-chevron\s*\{\s*transition: none;\s*\}\s*\}/.test(modeStyles)) failures.push('task menu chevron lacks rotation, transition or reduced-motion styles')
+  if (!modeStyles.includes('.pstack-mode-trigger { background: transparent; color: inherit; }')
+    || !/@media \(hover: hover\)\s*\{\s*\.pstack-mode-trigger:hover\s*\{\s*background: var\(--dsw-alias-interactive-bg-hover, rgba\(127,127,127,0\.18\)\);\s*color: var\(--dsw-alias-label-secondary, inherit\);\s*\}\s*\}\s*\.pstack-mode-trigger:focus-visible,/.test(modeStyles)
+    || !/\.pstack-mode-trigger:focus-visible,\s*\.pstack-mode-trigger\[aria-expanded="true"\]\s*\{\s*background: var\(--dsw-alias-interactive-bg-hover, rgba\(127,127,127,0\.18\)\);\s*color: var\(--dsw-alias-label-secondary, inherit\);/.test(modeStyles)
+    || !/\.pstack-mode-trigger:focus-visible\s*\{\s*outline: 2px solid var\(--dsw-alias-brand-primary, #7daaff\);\s*outline-offset: -2px;/.test(modeStyles)) failures.push('task menu trigger lacks guarded hover, focus-visible or expanded styles')
+  open()
+  if (chevron()?.props.className !== 'pstack-mode-chevron pstack-mode-chevron-open') failures.push('task menu chevron did not rotate when opened')
+  let popup = find(node => node.props?.['data-pstack-mode-menu'] === '')
+  if (!popup || !JSON.stringify(popup).includes('多会话任务模式') || control()?.props['aria-checked'] !== false) failures.push('task menu lacks its initially off switch')
+  if (popup?.props.style.left !== 756 || popup?.props.style.width !== 260) failures.push('task menu leaves horizontal viewport bounds')
+  if (popup?.props.style.position !== 'fixed' || popup?.props.style.bottom !== 768 - triggerRect.top + 6
+    || popup?.props.style.top !== undefined || popup?.props.style.maxHeight !== triggerRect.top - 14) failures.push('task menu is not anchored just above its trigger')
+  const inside = {}, popupTarget = { contains: value => value === inside || value === popupTarget }
+  popup?.props.ref(popupTarget)
+  instance.dispatch('pointerdown', { target: inside }); render()
+  if (!control()) failures.push('inside pointerdown closed task menu')
+  for (const target of [inside, popupTarget]) {
+    instance.dispatch('scroll', { target }); render()
+    if (!control()) failures.push('inside popup scroll closed task menu')
+  }
+  let finish
+  host.taskModeWait = () => new Promise(resolve => { finish = resolve })
+  const saving = control().props.onClick()
+  if (!control().props.disabled || !control().props['aria-busy']) failures.push('task mode save is not disabled while pending')
+  await control().props.onClick()
+  if (host.taskModePosts?.length !== 1) failures.push('task mode submitted a duplicate pending request')
+  finish(); await saving; delete host.taskModeWait
+  if (JSON.stringify(host.taskModePosts[0]) !== JSON.stringify({ session: 'task-session', enabled: true, credentials: 'same-origin', method: 'POST' })) failures.push('task mode sent wrong POST contract')
+  if (control()?.props['aria-checked'] !== true || host.mode !== 'on' || !trigger().props['aria-expanded']) failures.push('task save failed to update the open menu or changed pstack')
+  instance.advanceTime(220)
+  if (control()?.props['aria-checked'] !== true) failures.push('successful task mode change bounced back')
+  for (const cause of ['busy', 'participants', 'host']) {
+    props.useSessionStatus = () => cause === 'busy' ? 'running' : 'idle'
+    host.execution = { participants: cause === 'participants' ? [{ id: 'worker' }] : [] }
+    host.taskSwitchLocked = cause === 'host'
+    host.taskSwitchLockedReason = host.taskSwitchLocked ? '任务执行中，暂不能切换' : ''
+    instance.poll(); await instance.settle()
+    const before = host.taskModePosts.length
+    if (!control()?.props.disabled || control()?.props.style.cursor !== 'not-allowed' || control()?.props['aria-busy']) failures.push(`${cause} did not lock the task switch with idle save semantics`)
+    await control().props.onClick()
+    if (host.taskModePosts.length !== before) failures.push(`${cause} task switch click sent a POST`)
+  }
+  props.useSessionStatus = () => 'idle'
+  host.execution = null; host.taskSwitchLocked = false; host.taskSwitchLockedReason = ''
+  instance.poll(); await instance.settle()
+  if (control()?.props.disabled || control()?.props.style.cursor !== 'pointer') failures.push('task switch stayed locked after execution cleared')
+  let finishOldPoll
+  host.modeResponse = () => new Promise(resolve => { finishOldPoll = resolve })
+  instance.poll(); await instance.settle()
+  host.rejectTaskMode = true
+  host.rejectTaskModeStatus = 409
+  await control().props.onClick()
+  if (control()?.props['aria-checked'] !== false || !control()?.props['aria-busy']) failures.push('task mode failure skipped its optimistic animation')
+  instance.advanceTime(220)
+  if (control()?.props['aria-checked'] !== true || find(node => node.props?.role === 'alert') || JSON.stringify(render()).includes('Task mode save failed')) failures.push('task mode failure failed to bounce back silently')
+  finishOldPoll({ ok: true, json: async () => ({ mode: 'on', taskMode: false, taskModeAvailable: true, taskSwitchLocked: false, execution: null }) })
+  delete host.modeResponse
+  await instance.settle(); render()
+  if (find(node => node.props?.role === 'alert') || !control()?.props.disabled || control()?.props['aria-checked'] !== true) failures.push('a poll issued before 409 unlocked the switch or overwrote task mode')
+  const postsAfterConflict = host.taskModePosts.length
+  await control().props.onClick()
+  if (host.taskModePosts.length !== postsAfterConflict) failures.push('409 allowed another toggle before a fresh successful poll')
+  instance.poll(); await instance.settle(); render()
+  if (find(node => node.props?.role === 'alert') || control()?.props.disabled) failures.push('an idle poll retained a stale 409 error after a short task')
+  await control().props.onClick()
+  instance.advanceTime(220)
+  if (find(node => node.props?.role === 'alert') || !control()?.props.disabled) failures.push('a new 409 failed to retain its silent execution lock')
+  host.taskSwitchLocked = true
+  host.taskSwitchLockedReason = '任务执行中，暂不能切换'
+  instance.poll(); await instance.settle(); render()
+  if (find(node => node.props?.role === 'alert') || !control()?.props.disabled
+    || JSON.stringify(render()).includes('任务执行中，暂不能切换')) failures.push('a locked poll rendered an error hint or failed to keep the switch disabled')
+  host.taskSwitchLocked = false
+  host.taskSwitchLockedReason = ''
+  instance.poll(); await instance.settle(); render()
+  if (find(node => node.props?.role === 'alert')) failures.push('resolved host lock retained a stale 409 error')
+  instance.dispatch('keydown', { key: 'Escape' }); render()
+  if (control() || trigger().props['aria-expanded']) failures.push('Escape did not close task menu')
+  if (chevron()?.props.className !== 'pstack-mode-chevron') failures.push('task menu chevron did not reset when closed')
+  triggerRect = { left: 1000, top: 20, bottom: 40 }
+  open()
+  popup = find(node => node.props?.['data-pstack-mode-menu'] === '')
+  if (popup?.props.style.position !== 'fixed' || popup?.props.style.top !== triggerRect.bottom + 6
+    || popup?.props.style.bottom !== undefined || popup?.props.style.maxHeight !== 768 - triggerRect.bottom - 14
+    || popup?.props.style.left !== 756) failures.push('top-edge task menu is not anchored below its trigger within the viewport')
+  instance.dispatch('keydown', { key: 'Escape' }); render()
+  open(); instance.dispatch('pointerdown', { target: {} }); render()
+  if (control()) failures.push('outside pointerdown did not close task menu')
+  open(); instance.dispatch('scroll', { target: {} }); render()
+  if (control() || trigger().props['aria-expanded']) failures.push('outside scroll did not close task menu')
+  host.rejectTaskMode = false; host.taskMode = false
+  instance.poll(); await instance.settle(); open()
+  if (control()?.props['aria-checked'] !== false) failures.push('mode polling missed task mode changes')
+  host.taskModeAvailable = false; host.taskSwitchLocked = true; host.taskSwitchLockedReason = 'DSH worktree service is not loaded'
+  instance.poll(); await instance.settle(); render()
+  const postsBeforeUnavailable = host.taskModePosts.length
+  if (control()?.props.disabled || control()?.props.style.cursor !== 'pointer') failures.push('unavailable task service disabled the switch')
+  await control().props.onClick()
+  if (control()?.props['aria-checked'] !== true || !control()?.props['aria-busy'] || !control()?.props.disabled) failures.push('unavailable task service skipped its opening animation or pending guard')
+  await control().props.onClick()
+  instance.advanceTime(100)
+  if (control()?.props['aria-checked'] !== true) failures.push('unavailable task switch bounced back before its opening animation completed')
+  instance.advanceTime(120)
+  if (control()?.props['aria-checked'] !== false || control()?.props['aria-busy'] || control()?.props.disabled) failures.push('unavailable task switch did not return to its real off state')
+  if (host.taskModePosts.length !== postsBeforeUnavailable || find(node => node.props?.role === 'alert')
+    || JSON.stringify(render()).includes('DSH worktree service') || host.consoleErrors?.length) failures.push('unavailable task switch displayed/logged an error or sent a redundant request')
+  props.useSessionStatus = () => 'running'; render()
+  if (!control()?.props.disabled) failures.push('unavailable task service bypassed a running session lock')
+  props.useSessionStatus = () => 'idle'; host.taskModeAvailable = true
+  host.taskSwitchLocked = true; host.taskSwitchLockedReason = 'old session lock'
+  instance.poll(); await instance.settle()
+  if (!control()?.props.disabled) failures.push('host lock did not update on a later poll')
+  props.sessionId = 'other-task-session'; render()
+  if (control()) failures.push('task menu leaked across session change')
+  host.taskSwitchLocked = false; host.taskSwitchLockedReason = ''
+  await instance.settle(); open()
+  if (control()?.props['aria-checked'] !== false) failures.push('new conversation inherited task mode')
+  if (control()?.props.disabled || JSON.stringify(render()).includes('old session lock')) failures.push('new conversation inherited the old switch lock')
+  host.taskModeAvailable = false; host.taskSwitchLocked = true
+  instance.poll(); await instance.settle(); await control().props.onClick()
+  props.sessionId = 'rebound-cleanup-session'; render()
+  instance.advanceTime(220); await instance.settle(); open()
+  if (control()?.props['aria-checked'] !== false || control()?.props['aria-busy']) failures.push('pending rebound leaked into the new conversation')
+  await control().props.onClick()
+  instance.unmount()
+  if (instance.listenerCount() || instance.timerCount()) failures.push('task menu left listeners or timers after unmount')
+}
+
 // Budget only the plugin's own width; the surrounding controls remain untouched.
 {
   const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']
@@ -598,9 +772,25 @@ if (card !== undefined) {
   let tree = instance.render(mark, props)
   tree.props.ref(node); instance.render(mark, props); tree = instance.render(mark, props)
   if (tree.props.style.width !== 480 || tree.props.style.flexWrap !== 'nowrap' || tree.props.style.overflow !== 'hidden') failures.push('mode width does not consume just the remaining single-line allocation')
-  const marquee = tree.children.find(child => child?.type?.name === 'ModelName')
+  const modeTrigger = tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')
+  const marquee = modeTrigger?.children.find(child => child?.type?.name === 'ModelName')
   if (!marquee?.props.content || marquee.props.content.props['data-pstack-execution-line'] !== '') failures.push('execution details are not in the measured marquee')
   if (marquee?.props.content.children.some(child => child?.props?.onMouseEnter)) failures.push('avatar moved into the scrolling area')
+  if (tree.children.some(child => child?.type?.name === 'ModelName') || modeTrigger?.type !== 'button'
+    || !modeTrigger.children.some(child => child?.props?.onMouseEnter && child.children.some(icon => icon?.type === 'img'))
+    || !modeTrigger.children.includes('空闲中') || !modeTrigger.children.some(child => child?.props?.['data-pstack-mode-chevron'] === '')
+    || modeTrigger.children.indexOf(marquee) <= modeTrigger.children.findIndex(child => child?.props?.['data-pstack-mode-chevron'] === '')) failures.push('full-width trigger does not contain avatar, status, chevron and model information in order')
+  if (modeTrigger?.props.style.display !== 'flex' || modeTrigger.props.style.flex !== '1 1 auto' || modeTrigger.props.style.minWidth !== 0
+    || modeTrigger.props.style.width !== '100%' || modeTrigger.props.style.boxSizing !== 'border-box' || modeTrigger.props.style.overflow !== 'hidden'
+    || modeTrigger.props.style.whiteSpace !== 'nowrap' || modeTrigger.props.style.padding !== '2px 4px'
+    || tree.props.style.gap) failures.push('task trigger does not cover the entire allocated plugin width with compact padding')
+  const triggerTarget = { getBoundingClientRect: () => ({ left: 200, top: 500, bottom: 525 }) }
+  modeTrigger.props.ref(triggerTarget)
+  modeTrigger.props.onClick({ currentTarget: triggerTarget, target: marquee })
+  tree = instance.render(mark, props)
+  if (!tree.children.find(child => child?.props?.['data-pstack-mode-trigger'] === '')?.props['aria-expanded']
+    || !JSON.stringify(tree).includes('data-pstack-mode-menu')) failures.push('clicking model information did not open the shared task menu')
+  instance.dispatch('keydown', { key: 'Escape' }); tree = instance.render(mark, props)
   if (tree.children.filter(child => child?.type === 'style').some(child => child.children.join('').includes('[data-composer-card]'))) failures.push('mode line adds constraints to host layout')
   right = 500; instance.observers.at(-1).callback(); tree = instance.render(mark, props)
   if (tree.props.style.width !== 180) failures.push('mode width did not shrink after a resize')
@@ -610,6 +800,12 @@ if (card !== undefined) {
   if (tree.props.style.width !== 292) failures.push('a hidden control still consumes mode width')
   instance.unmount()
   if (!instance.observers.every(observer => observer.disconnected)) failures.push('mode line leaked its width observer')
+  if (marquee) {
+    const modelTree = instance.render(marquee.type, marquee.props)
+    if (modelTree.props.style.flex !== 1 || modelTree.props.style.minWidth !== 0
+      || modelTree.props.style.overflow !== 'hidden' || modelTree.props.style.whiteSpace !== 'nowrap') failures.push('model information cannot shrink within the full-width trigger')
+    instance.unmount()
+  }
 }
 
 // Execution marks follow actual workers, not configured/prepared routes.

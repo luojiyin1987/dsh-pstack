@@ -10,3 +10,5 @@
 6. **Stop at the ceiling.** Extending the run takes new verdicts, so it is a new pass through step 1.
 
 **Reply:** the verified run and its ceiling, each PR's verdict and who produced it, what landed and how you confirmed it, and what the next gap needs.
+
+**Plan closeout (required):** Before `pstack_closeout`, `/pstack-off`, or the final reply, call `todo_write` with the complete current list. Only verified finished work is `completed`; unfinished or blocked work stays `pending` with an explanation. Explicitly name cancelled work before removing it. Leave no `in_progress` item when stopping, and never clear the panel by inventing completion.

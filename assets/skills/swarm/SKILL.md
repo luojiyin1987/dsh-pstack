@@ -37,3 +37,5 @@ Read the terminal results. Drop a result that does not record the SHAs and metho
 ## Phase D: Report
 
 Return one consolidated in-chat report with a result table, issue one-liners, gaps or dropouts, and the race rule when used.
+
+**Plan closeout (required):** Before `pstack_closeout`, `/pstack-off`, or the final report, use `todo_write` to reconcile the complete list. Mark only proven work `completed`, keep unfinished work `pending` with an explanation, and name cancellations before removing them. Leave no `in_progress` item after stopping; a plan is not a child-agent queue.

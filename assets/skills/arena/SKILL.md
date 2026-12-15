@@ -46,3 +46,5 @@ Verify the synthesized artifact like any other output, per the **prove-it-works*
 ## Outputs
 
 One synthesized artifact, with a short synthesis note alongside naming the base and why, the cross-judge's verdict or that Phase C skipped the judge, each graft with its source candidate, what was rejected and why, any convergence or dropouts, and the verification result.
+
+**Plan closeout (required):** Before `pstack_closeout`, `/pstack-off`, or the final report, use `todo_write` to reconcile the complete list. Mark only proven work `completed`, keep unfinished work `pending` with an explanation, and name cancellations before removing them. Leave no `in_progress` item after stopping; a plan is not a child-agent queue.
