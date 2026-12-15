@@ -2,7 +2,7 @@
   "$schema": "https://dsh.community/schemas/dsh-plugin-0.15.json",
   "id": "dev.local.dsh-pstack",
   "name": "ds-harness-pstack",
-  "version": "0.63.7",
+  "version": "0.63.8",
   "manifestVersion": "0.15",
   "facets": {
     "host": {

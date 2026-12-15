@@ -103,6 +103,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
   const store = []
   let hookIndex = 0
   const timers = new Map()
+  const deadlines = new Map()
+  let clockTime = 0
   let timerId = 0
   const observers = []
   const pluginCleanups = []
@@ -191,8 +193,8 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     document: minimalDocument ? { body: {} } : {
       body: {}, head, createElement: tagName => ({ tagName, textContent: '', id: '' }),
     },
-    setTimeout: callback => { timers.set(++timerId, callback); return timerId },
-    clearTimeout: id => timers.delete(id),
+    setTimeout: (callback, delay = 0) => { timers.set(++timerId, callback); deadlines.set(timerId, clockTime + delay); return timerId },
+    clearTimeout: id => { deadlines.delete(id); timers.delete(id) },
   }
   vm.createContext(sandbox)
   vm.runInContext(source, sandbox)
@@ -217,7 +219,17 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     observers,
     styles: head.children,
     dispose: () => { pluginCleanups.forEach(cleanup => cleanup?.()) },
-    poll: () => { const callbacks = [...timers.values()]; timers.clear(); callbacks.forEach(run => run()) },
+    poll: () => { const callbacks = [...timers.values()]; timers.clear(); deadlines.clear(); callbacks.forEach(run => run()) },
+    advanceTime: ms => {
+      const target = clockTime + ms
+      while (true) {
+        const due = [...deadlines].filter(([, at]) => at <= target).sort((a, b) => a[1] - b[1])[0]
+        if (!due) break
+        const [id, at] = due, callback = timers.get(id)
+        deadlines.delete(id); timers.delete(id); clockTime = at; callback?.()
+      }
+      clockTime = target
+    },
     unmount: () => { store.forEach(slot => slot?.cleanup?.()); store.length = 0 },
     timerCount: () => timers.size,
     hookCount: () => hookIndex,
@@ -513,6 +525,57 @@ if (card !== undefined) {
   } catch (error) {
     failures.push(`pools: ${error.message}`)
   }
+}
+
+// The animated icon, not its surrounding label or popup, owns a fresh 5s dwell.
+{
+  const instance = loadClient({ host: { mode: 'on' } }), mark = instance.seats['dsh-pstack-mode-mark']
+  let running = true
+  const props = { sessionId: 'avatar-hover', input: { draft: '/pstack' }, useSession: select => select({ running }) }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const render = () => instance.render(mark, props)
+  const icon = () => nodes(render()).find(node => typeof node.props?.onMouseEnter === 'function')
+  const preview = () => nodes(render()).find(node => node.props?.['aria-label'] === 'pstack 动画预览')
+  const target = { isConnected: true, getBoundingClientRect: () => ({ left: 10, top: 500, bottom: 518, width: 18 }) }
+  render(); await instance.settle()
+  if (render().props.onMouseEnter || !icon() || icon().props.style.width !== 18) failures.push('avatar dwell is not limited to the small icon')
+  icon().props.onMouseEnter({ currentTarget: target })
+  instance.advanceTime(4999)
+  if (preview()) failures.push('avatar preview appeared before 5 seconds')
+  icon().props.onMouseLeave()
+  instance.advanceTime(1)
+  if (preview()) failures.push('leaving early did not cancel avatar preview')
+  icon().props.onMouseEnter({ currentTarget: target })
+  instance.advanceTime(4999)
+  if (preview()) failures.push('re-entry reused the previous dwell time')
+  instance.advanceTime(1)
+  let popup = preview()
+  if (!popup || popup.props.style.width !== 200 || popup.props.style.position !== 'fixed' || popup.props.style.pointerEvents !== 'none') failures.push('5-second avatar preview is missing or can capture the pointer')
+  if (popup?.props.style.left !== 8 || popup.props.style.top >= 500 || popup.children[0].props.src !== icon().children[0].props.src) failures.push('avatar preview uses the wrong animation or leaves the viewport')
+  icon().props.onMouseLeave()
+  if (preview()) failures.push('avatar preview did not disappear immediately on icon leave')
+  icon().props.onMouseEnter({ currentTarget: target })
+  if (preview()) failures.push('avatar preview reopened without another 5-second dwell')
+  instance.advanceTime(5000)
+  if (!preview()) failures.push('avatar preview did not open on a subsequent full dwell')
+  running = false; render()
+  if (preview()) failures.push('avatar preview survived the end of animation')
+  icon().props.onMouseEnter({ currentTarget: target }); instance.advanceTime(5000)
+  if (preview()) failures.push('idle avatar can open the animated preview')
+  running = true; render()
+  icon().props.onMouseEnter({ currentTarget: target }); instance.advanceTime(2500)
+  props.sessionId = 'different-hover-session'; render(); instance.advanceTime(5000)
+  if (preview()) failures.push('a previous session hover opened in the new session')
+  target.getBoundingClientRect = () => ({ left: 1000, top: 20, bottom: 38, width: 18 })
+  icon().props.onMouseEnter({ currentTarget: target }); instance.advanceTime(5000)
+  popup = preview()
+  if (popup?.props.style.left !== 816 || popup.props.style.top !== 48) failures.push('avatar preview does not stay within the top/right viewport edges')
+  props.input.draft = '/pstack-off'; render(); instance.advanceTime(5000)
+  if (render() !== null) failures.push('avatar preview survived pstack-off')
+  props.input.draft = '/pstack'; render()
+  icon().props.onMouseEnter({ currentTarget: target })
+  instance.unmount(); instance.advanceTime(5000)
+  if (instance.timerCount() !== 0) failures.push('unmount left an avatar hover timer')
 }
 
 // Execution marks follow actual workers, not configured/prepared routes.

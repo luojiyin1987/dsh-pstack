@@ -1027,24 +1027,76 @@ window.__ModuleLoader__.load({
         : newest === 'on'
           ? true
           : gate === 'always'
-      if (!active) return null
       const working = busy || (execution?.participants?.length ?? 0) > 0
+      const [avatarPreview, setAvatarPreview] = React.useState(null)
+      const [avatarHover] = React.useState({ timer: null, node: null, inside: false })
+      const hideAvatar = () => {
+        clearTimeout(avatarHover.timer)
+        avatarHover.timer = null
+        avatarHover.node = null
+        avatarHover.inside = false
+        setAvatarPreview(null)
+      }
+      React.useEffect(() => {
+        hideAvatar()
+        window.addEventListener?.('blur', hideAvatar)
+        window.addEventListener?.('resize', hideAvatar)
+        window.addEventListener?.('scroll', hideAvatar, true)
+        return () => {
+          clearTimeout(avatarHover.timer)
+          avatarHover.timer = null
+          avatarHover.inside = false
+          avatarHover.node = null
+          window.removeEventListener?.('blur', hideAvatar)
+          window.removeEventListener?.('resize', hideAvatar)
+          window.removeEventListener?.('scroll', hideAvatar, true)
+        }
+      }, [active, working, props.sessionId])
+      const showAvatarLater = event => {
+        hideAvatar()
+        if (!working || !active) return
+        avatarHover.node = event.currentTarget
+        avatarHover.inside = true
+        avatarHover.timer = setTimeout(() => {
+          avatarHover.timer = null
+          const node = avatarHover.node
+          if (!avatarHover.inside || !node || node.isConnected === false) return
+          const rect = node.getBoundingClientRect()
+          const width = window.innerWidth || 1024, height = window.innerHeight || 768
+          const size = Math.max(0, Math.min(200, width - 16, height - 16))
+          const left = Math.max(8, Math.min(rect.left + rect.width / 2 - size / 2, width - size - 8))
+          const top = rect.top >= size + 10 ? rect.top - size - 10 : Math.max(8, Math.min(rect.bottom + 10, height - size - 8))
+          setAvatarPreview({ session: props.sessionId, left, top, size })
+        }, 5000)
+      }
+      if (!active) return null
+      const preview = working && avatarPreview?.session === props.sessionId ? h('div', {
+        role: 'tooltip', 'aria-label': 'pstack 动画预览',
+        style: { position: 'fixed', left: avatarPreview.left, top: avatarPreview.top,
+          width: avatarPreview.size, height: avatarPreview.size, padding: 8, boxSizing: 'border-box',
+          zIndex: 2147483647, pointerEvents: 'none', borderRadius: 14,
+          background: 'var(--dsw-alias-background-primary, #202020)',
+          border: '1px solid var(--dsw-alias-border-l1, #444)', boxShadow: '0 8px 32px rgba(0,0,0,.35)' },
+      }, h('img', { src: AVATAR, alt: 'pstack 执行中动画预览',
+        style: { width: '100%', height: '100%', objectFit: 'contain', display: 'block' } })) : null
       return h('div', {
         title: '/pstack：多模型协作',
         style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
       },
-      h('img', {
+      h('span', { title: '', onMouseEnter: showAvatarLater, onMouseLeave: hideAvatar,
+        style: { display: 'inline-flex', width: 18, height: 18, flexShrink: 0 } }, h('img', {
         key: 'face',
         src: working ? AVATAR : AVATAR_STILL,
         alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
-      }),
+      })),
       working ? '执行中' : '空闲中',
       execution?.coordinator ? h('span', { title: execution.coordinator }, `协调 · ${execution.coordinator.split('/').slice(1).join('/')}`) : null,
       ...(execution?.participants ?? []).map(agent => h('span', { key: agent.id, title: agent.route || '等待实际模型信息',
         style: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 } },
         h(ModelLogo, { route: agent.route }),
-        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`)))
+        `${agent.label} · ${agent.route ? agent.route.replace(/^[^/]+\//, '') : '等待模型信息'}`)),
+      preview && ReactDOM?.createPortal && document.body ? ReactDOM.createPortal(preview, document.body) : preview)
     }
 
     const COLLAB_STATUS = {
