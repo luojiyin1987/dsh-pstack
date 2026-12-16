@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  appendProjectAction,
   discoverProjectSkills,
   ProjectActionError,
   listProjectActions,
@@ -320,6 +321,24 @@ test('runProjectAction allows one active action per workspace', async () => {
   }
 })
 
+test('appendProjectAction serializes concurrent additions so none is lost', async () => {
+  const cwd = await workspace()
+  const cleanup = () => rm(cwd, { recursive: true, force: true })
+  try {
+    const [first, second] = await Promise.all([
+      appendProjectAction(cwd, { id: 'pill-1', label: 'one', kind: 'command', command: 'echo one', confirm: false }),
+      appendProjectAction(cwd, { id: 'pill-2', label: 'two', kind: 'command', command: 'echo two', confirm: false }),
+    ])
+    assert.equal(first.id, 'pill-1')
+    assert.equal(second.id, 'pill-2')
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 2)
+    assert.deepEqual(doc.actions.map((action) => action.id).sort(), ['pill-1', 'pill-2'])
+  } finally {
+    await cleanup()
+  }
+})
+
 const REMOTE_ACTION = {
   id: 'h133-package',
   label: 'H133 全流程打包',
@@ -342,6 +361,18 @@ const BUNDLE_JSON = {
   bundle: '/tmp/pkg/shortdramas-a1b2c3d4.bundle',
   sha256: BUNDLE_SHA256,
 }
+const OK_TEXT = `OK ${BUNDLE_SHA} /mnt/f/shortdramas-a1b2c3d4.bundle ${BUNDLE_SHA256}`
+const assistantRecord = (seq, text) => ({
+  seq,
+  type: 'event',
+  json: JSON.stringify({
+    type: 'event',
+    event: { type: 'assistant/message', seq, data: { message: { content: [
+      { type: 'reasoning', text: 'ignored' },
+      { type: 'text', text },
+    ] } } },
+  }),
+})
 
 test('parseProjectActions accepts a remote-package action', () => {
   const { actions, issues } = parseProjectActions(JSON.stringify({ actions: [REMOTE_ACTION] }), '/tmp/pstack-fixture')
@@ -375,10 +406,10 @@ test('parseProjectActions skips invalid remote-package entries without hiding va
 })
 
 /** A fake remote host + fake shell over a fresh workspace. */
-async function remotePackageCtx(remoteClient, { bundle = BUNDLE_JSON } = {}) {
+async function remotePackageCtx(remoteClient, { bundle = BUNDLE_JSON, action = REMOTE_ACTION } = {}) {
   const cwd = await workspace()
   const cleanup = () => rm(cwd, { recursive: true, force: true })
-  await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([REMOTE_ACTION]))
+  await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([action]))
   const session = { id: 'session-1', header: { cwd } }
   const ctx = {
     get(name) {
@@ -406,6 +437,7 @@ async function remotePackageCtx(remoteClient, { bundle = BUNDLE_JSON } = {}) {
 test('runProjectAction executes a remote-package action end to end without a local message', async () => {
   const getKeys = []
   const remoteCalls = []
+  let reads = 0
   const { ctx, session, cleanup } = await remotePackageCtx({
     runSessionTool: async (operation, args) => {
       remoteCalls.push({ operation, args })
@@ -413,15 +445,9 @@ test('runProjectAction executes a remote-package action end to end without a loc
       if (operation === 'remote_send_message') return { status: 'accepted' }
       if (operation === 'remote_wait_sessions') return { sessions: [{ status: 'idle' }], timedOut: false }
       if (operation === 'remote_read_session') {
-        return {
-          records: [{ seq: 1, type: 'event', json: JSON.stringify({
-            type: 'event',
-            event: { type: 'assistant/message', seq: 1, data: { message: { content: [
-              { type: 'reasoning', text: 'ignored' },
-              { type: 'text', text: `OK ${BUNDLE_SHA} /mnt/f/shortdramas-a1b2c3d4.bundle ${BUNDLE_SHA256}` },
-            ] } } },
-          }) }],
-        }
+        reads++
+        // Baseline (pre-send) read is empty; the final read carries the receipt.
+        return { records: reads === 1 ? [] : [assistantRecord(1, OK_TEXT)] }
       }
       if (operation === 'remote_download_file') return { status: 'downloaded', localPath: '/tmp/downloaded/shortdramas-a1b2c3d4.bundle', bytes: 1234 }
       throw new Error(`unexpected remote operation: ${operation}`)
@@ -448,7 +474,7 @@ test('runProjectAction executes a remote-package action end to end without a loc
     assert.ok(result.stdout.includes('deploy: exit 0'))
 
     assert.deepEqual(remoteCalls.map((call) => call.operation), [
-      'remote_upload_file', 'remote_send_message', 'remote_wait_sessions', 'remote_read_session', 'remote_download_file',
+      'remote_upload_file', 'remote_read_session', 'remote_send_message', 'remote_wait_sessions', 'remote_read_session', 'remote_download_file',
     ])
     const upload = remoteCalls[0].args
     assert.equal(upload.name, 'shortdramas-a1b2c3d4.bundle')
@@ -459,16 +485,18 @@ test('runProjectAction executes a remote-package action end to end without a loc
       REMOTE_ACTION.remote,
     )
 
-    const send = remoteCalls[1].args
+    assert.equal(remoteCalls[1].args.maxMessages, 50)
+
+    const send = remoteCalls[2].args
     assert.equal(send.message, '执行：runner-bundle ./shortdramas-a1b2c3d4.bundle a1b2c3d4 linux')
     assert.match(send.operationId, /-build$/)
 
-    const wait = remoteCalls[2].args
+    const wait = remoteCalls[3].args
     assert.deepEqual(wait.targets, [REMOTE_ACTION.remote])
     assert.equal(wait.timeoutMs, 60000)
 
-    assert.equal(remoteCalls[3].args.maxMessages, 50)
-    assert.equal(remoteCalls[4].args.path, 'F:\\shortdramas-a1b2c3d4.bundle')
+    assert.equal(remoteCalls[4].args.maxMessages, 50)
+    assert.equal(remoteCalls[5].args.path, 'F:\\shortdramas-a1b2c3d4.bundle')
 
     // No composer/session-message API is touched on the host.
     assert.equal(getKeys.includes('inputActions'), false)
@@ -516,12 +544,13 @@ test('runProjectAction reports remote-package failures with clear errors', async
   }
 
   {
+    let reads = 0
     const { ctx, session, cleanup } = await remotePackageCtx({
       runSessionTool: async (operation) => {
         if (operation === 'remote_upload_file') return { status: 'accepted' }
         if (operation === 'remote_send_message') return { status: 'accepted' }
         if (operation === 'remote_wait_sessions') return { sessions: [{ status: 'idle' }], timedOut: false }
-        if (operation === 'remote_read_session') return failRecord('FAIL 编译失败')
+        if (operation === 'remote_read_session') return ++reads === 1 ? { records: [] } : failRecord('FAIL 编译失败')
         throw new Error(`unexpected: ${operation}`)
       },
     })
@@ -536,12 +565,13 @@ test('runProjectAction reports remote-package failures with clear errors', async
   }
 
   {
+    let reads = 0
     const { ctx, session, cleanup } = await remotePackageCtx({
       runSessionTool: async (operation) => {
         if (operation === 'remote_upload_file') return { status: 'accepted' }
         if (operation === 'remote_send_message') return { status: 'accepted' }
         if (operation === 'remote_wait_sessions') return { sessions: [{ status: 'idle' }], timedOut: false }
-        if (operation === 'remote_read_session') return failRecord(`OK deadbeef /mnt/f/shortdramas-a1b2c3d4.bundle ${BUNDLE_SHA256}`)
+        if (operation === 'remote_read_session') return ++reads === 1 ? { records: [] } : failRecord(`OK deadbeef /mnt/f/shortdramas-a1b2c3d4.bundle ${BUNDLE_SHA256}`)
         throw new Error(`unexpected: ${operation}`)
       },
     })
@@ -553,6 +583,83 @@ test('runProjectAction reports remote-package failures with clear errors', async
     } finally {
       await cleanup()
     }
+  }
+})
+
+test('remote-package keeps polling after a timedOut wait and accepts only the newer receipt', async () => {
+  let waitCalls = 0
+  let reads = 0
+  const stale = `OK ${BUNDLE_SHA} /mnt/f/stale.bundle ${BUNDLE_SHA256}`
+  const fresh = `OK ${BUNDLE_SHA} /mnt/f/fresh.bundle ${BUNDLE_SHA256}`
+  const { ctx, session, cleanup } = await remotePackageCtx({
+    runSessionTool: async (operation) => {
+      if (operation === 'remote_upload_file') return { status: 'accepted' }
+      if (operation === 'remote_send_message') return { status: 'accepted' }
+      if (operation === 'remote_wait_sessions') {
+        waitCalls++
+        return waitCalls === 1
+          ? { sessions: [{ status: 'running' }], timedOut: true }
+          : { sessions: [{ status: 'idle' }], timedOut: false }
+      }
+      if (operation === 'remote_read_session') {
+        reads++
+        if (reads === 1) return { records: [assistantRecord(1, stale)] }
+        return { records: [assistantRecord(1, stale), assistantRecord(2, fresh)] }
+      }
+      if (operation === 'remote_download_file') return { status: 'downloaded', localPath: '/tmp/fresh.bundle' }
+      throw new Error(`unexpected: ${operation}`)
+    },
+  })
+  try {
+    const result = await runProjectAction(ctx, session.id, 'h133-package')
+    assert.equal(result.exitCode, 0)
+    assert.ok(result.stdout.includes('build: OK'))
+    assert.ok(result.stdout.includes('download: /tmp/fresh.bundle'))
+    assert.equal(waitCalls, 2)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('remote-package ignores an old matching receipt and reports no new result', async () => {
+  const { ctx, session, cleanup } = await remotePackageCtx({
+    runSessionTool: async (operation) => {
+      if (operation === 'remote_upload_file') return { status: 'accepted' }
+      if (operation === 'remote_send_message') return { status: 'accepted' }
+      if (operation === 'remote_wait_sessions') return { sessions: [{ status: 'idle' }], timedOut: false }
+      if (operation === 'remote_read_session') return { records: [assistantRecord(1, OK_TEXT)] }
+      throw new Error(`unexpected: ${operation}`)
+    },
+  })
+  try {
+    await assert.rejects(
+      runProjectAction(ctx, session.id, 'h133-package'),
+      (error) => error instanceof ProjectActionError && error.code === 'REMOTE_NO_RESULT',
+    )
+  } finally {
+    await cleanup()
+  }
+})
+
+test('remote-package reports REMOTE_WAIT_TIMEOUT when the deadline passes without a new message', { timeout: 20000 }, async () => {
+  const { ctx, session, cleanup } = await remotePackageCtx({
+    runSessionTool: async (operation) => {
+      if (operation === 'remote_upload_file') return { status: 'accepted' }
+      if (operation === 'remote_send_message') return { status: 'accepted' }
+      if (operation === 'remote_wait_sessions') return { sessions: [{ status: 'running' }], timedOut: true }
+      if (operation === 'remote_read_session') return { records: [] }
+      throw new Error(`unexpected: ${operation}`)
+    },
+  }, { action: { ...REMOTE_ACTION, waitMs: 10000 } })
+  try {
+    const started = Date.now()
+    await assert.rejects(
+      runProjectAction(ctx, session.id, 'h133-package'),
+      (error) => error instanceof ProjectActionError && error.code === 'REMOTE_WAIT_TIMEOUT',
+    )
+    assert.ok(Date.now() - started >= 9000)
+  } finally {
+    await cleanup()
   }
 })
 

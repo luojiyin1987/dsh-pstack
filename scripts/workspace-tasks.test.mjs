@@ -270,6 +270,91 @@ test('wait remains bounded when a state provider ignores cancellation', async t 
   assert.ok(Date.now() - start < 1800)
 })
 
+test('observation failures cancel and confirm quiescence before releasing and replacing', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-a'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-b'] })
+  assert.equal(b.status, 'queued')
+  const agent = f.agents.get(a.sessionId)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal((await f.tasks.get(f.root, a.id)).resource.state, 'held')
+
+  // Time out exactly the failure threshold, then report an idle child.
+  const state = f.services.sessionController.state
+  let reads = 0
+  f.services.sessionController.state = ({ sessionId }) => {
+    if (sessionId !== a.sessionId) return state({ sessionId })
+    return ++reads <= 3 ? new Promise(() => {}) : { running: false, queue: [], pendingInput: [] }
+  }
+
+  // Below the threshold the queued replacement must not be dispatched.
+  assert.equal((await f.tasks.get(f.root, a.id)).status, 'running')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1)
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'queued')
+
+  // The threshold failure cancels, confirms quiescence, then releases the lease.
+  const failed = await f.tasks.get(f.root, a.id)
+  assert.equal(failed.status, 'failed')
+  assert.match(failed.error, /cancelled and confirmed quiescent/)
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.deepEqual(f.calls.filter(call => call[0] === 'cancel')[0][1], { sessionId: a.sessionId })
+  assert.equal((await f.tasks.get(f.root, a.id)).resource.state, 'reclaimed')
+  // Replacement only dispatches after quiescence.
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'running')
+})
+
+test('a rejected cancellation keeps the task live and its lease held', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-0'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  const agent = f.agents.get(task.sessionId)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal((await f.tasks.get(f.root, task.id)).resource.state, 'held')
+
+  const state = f.services.sessionController.state
+  f.services.sessionController.state = ({ sessionId }) => sessionId === task.sessionId ? new Promise(() => {}) : state({ sessionId })
+  f.services.sessionController.cancel = async request => { f.calls.push(['cancel', request]); return { accepted: false } }
+
+  let observed
+  for (let i = 0; i < 3; i++) observed = await f.tasks.get(f.root, task.id)
+  assert.equal(observed.status, 'running')
+  assert.match(observed.error, /rejected cancellation/)
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.equal((await f.tasks.get(f.root, task.id)).resource.state, 'held')
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+})
+
+test('an accepted cancellation without confirmed quiescence keeps the task live and its lease held', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-0'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  const agent = f.agents.get(task.sessionId)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal((await f.tasks.get(f.root, task.id)).resource.state, 'held')
+
+  // Time out observations, then accept cancel but keep reporting a busy child.
+  const state = f.services.sessionController.state
+  let reads = 0
+  f.services.sessionController.state = ({ sessionId }) => {
+    if (sessionId !== task.sessionId) return state({ sessionId })
+    return ++reads <= 3 ? new Promise(() => {}) : { running: true, queue: [], pendingInput: [] }
+  }
+
+  let observed
+  for (let i = 0; i < 3; i++) observed = await f.tasks.get(f.root, task.id)
+  assert.equal(observed.status, 'running')
+  assert.match(observed.error, /timed out/)
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.equal((await f.tasks.get(f.root, task.id)).resource.state, 'held')
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+  await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+})
+
 test('taskConcurrency defaults and clamps without a global taskMode', () => {
   assert.equal(normalizeConfig({}).taskConcurrency, 4)
   assert.equal(normalizeConfig({ taskConcurrency: 99 }).taskConcurrency, 8)

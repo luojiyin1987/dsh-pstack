@@ -120,3 +120,79 @@ test('the pill tool reports invalid existing JSON without overwriting it', async
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('the pill tool updates an existing label in place, preserving its id and unrelated fields', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({ actions: [
+      { id: 'existing', label: 'build', description: '构建描述', command: 'npm run build', confirm: true },
+    ] }))
+    const f = pillTool(cwd)
+    const result = await f.definition.execute(
+      { label: 'build', kind: 'prompt', prompt: '现在改为提示词', confirm: false },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(result.id, 'existing')
+    assert.equal(result.kind, 'prompt')
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 1)
+    const action = doc.actions[0]
+    assert.equal(action.id, 'existing')
+    assert.equal(action.label, 'build')
+    assert.equal(action.kind, 'prompt')
+    assert.equal(action.prompt, '现在改为提示词')
+    assert.equal(action.confirm, false)
+    assert.equal(action.description, '构建描述')
+    assert.equal('command' in action, false)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('the pill tool keeps a single entry when the same label is persisted twice', async () => {
+  const cwd = await workspace()
+  try {
+    const f = pillTool(cwd)
+    const first = await f.definition.execute(
+      { label: 'build', kind: 'command', command: 'npm run build' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    const second = await f.definition.execute(
+      { label: 'build', kind: 'command', command: 'npm run build:prod' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(first.id, second.id)
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 1)
+    assert.equal(doc.actions[0].command, 'npm run build:prod')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('replacing an existing label does not fail at the action cap, but new labels still do', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({ actions:
+      Array.from({ length: 8 }, (_, index) => ({ id: `a${index}`, label: `label-${index}`, command: `echo ${index}`, confirm: false })),
+    }))
+    const f = pillTool(cwd)
+    const result = await f.definition.execute(
+      { label: 'label-3', kind: 'command', command: 'echo updated' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(result.id, 'a3')
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 8)
+    assert.equal(doc.actions[3].command, 'echo updated')
+    await assert.rejects(
+      f.definition.execute(
+        { label: 'brand-new', kind: 'command', command: 'echo new' },
+        { agent: f.agent, signal: new AbortController().signal },
+      ),
+      /上限 8/,
+    )
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})

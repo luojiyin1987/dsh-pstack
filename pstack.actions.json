@@ -1,0 +1,18 @@
+{
+  "actions": [
+    {
+      "id": "pill-mxpw0mxr-be9d7def",
+      "label": "提交",
+      "kind": "command",
+      "command": "git add -A && (git diff --cached --quiet || git commit -m \"chore: update $(date +%Y-%m-%d)\") && git push",
+      "confirm": true
+    },
+    {
+      "id": "pill-mxpw11h8-d74ea639",
+      "label": "发版",
+      "kind": "command",
+      "command": "node -e \"const fs=require('fs');let p=JSON.parse(fs.readFileSync('package.json'));p.version=p.version.replace(/(\\d+)$/,n=>String(+n+1));fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');let l=JSON.parse(fs.readFileSync('package-lock.json'));l.version=p.version;l.packages[''].version=p.version;fs.writeFileSync('package-lock.json',JSON.stringify(l,null,2)+'\\n');let d=JSON.parse(fs.readFileSync('dsh-plugin.json'));d.version=p.version;fs.writeFileSync('dsh-plugin.json',JSON.stringify(d,null,2)+'\\n');console.log(p.version)\" && npm publish --access public",
+      "confirm": true
+    }
+  ]
+}

@@ -497,6 +497,47 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
   } catch (error) { failures.push(`project actions skill: ${error.stack}`) }
 }
 
+// A host-written action must appear in the composer without a page reload:
+// an empty list is loaded once, then a periodic poll (or a focus refresh)
+// picks up the new pill inside the still-mounted component. A transient
+// fetch failure keeps the last ready pills, and a successful empty list
+// clears them.
+{
+  const host = { actions: [], actionIssues: [] }
+  const instance = loadClient({ host })
+  const component = instance.seats['project-actions']
+  const props = { sessionId: 'fixture' }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...(node.children ?? []).flatMap(nodes)]
+  const buttons = tree => nodes(tree).filter(node => node.props?.['data-pstack-project-action'])
+  const check = (condition, message) => { if (!condition) failures.push(`project actions poll: ${message}`) }
+  try {
+    instance.render(component, props)
+    await instance.settle()
+    check(instance.render(component, props) === null, 'empty list must hide the row before a refresh')
+    const hookCount = instance.hookCount()
+    host.actions = [{ id: 'deploy', label: '部署', command: 'npm run deploy', confirm: false }]
+    instance.advanceTime(2000)
+    await instance.settle()
+    const tree = instance.render(component, props)
+    check(instance.hookCount() === hookCount, 'a poll changed Hook order (remounted)')
+    check(buttons(tree).length === 1 && buttons(tree)[0].props['data-pstack-project-action'] === 'deploy', 'poll did not render the newly written pill')
+    host.rejectActions = true
+    instance.advanceTime(2000)
+    await instance.settle()
+    const preserved = instance.render(component, props)
+    check(buttons(preserved).length === 1 && buttons(preserved)[0].props['data-pstack-project-action'] === 'deploy', 'a transient error blanked the existing pill')
+    host.rejectActions = false
+    host.actions = []
+    instance.dispatch('focus', {})
+    await instance.settle()
+    check(instance.render(component, props) === null, 'a focus refresh missed the host clearing the action list')
+    instance.unmount()
+    check(instance.timerCount() === 0, 'unmount left a project actions poll scheduled')
+    check(instance.listenerCount() === 0, 'unmount left project actions listeners')
+  } catch (error) { failures.push(`project actions poll: ${error.stack}`) }
+}
+
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
   const component = seats[key]
   if (component === undefined) continue

@@ -13,6 +13,7 @@ import { verifyProject, runReviewer } from '../lib/verification.mjs'
 import { registerCollaboration } from '../lib/collaboration.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { configRevision } from '../lib/settings-persistence.mjs'
+import { readonlyDenial } from '../lib/research-policy.mjs'
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-runtime-'))
@@ -133,6 +134,19 @@ test('a readonly error code without the readonly caller boundary is not downgrad
   assert.equal(issues.some(item => item.kind === 'policy'), false)
   assert.ok(issues.some(item => item.kind === 'routing'))
   assert.equal((await f.before({})).kind, 'deny')
+})
+
+test('readonlyDenial blocks pstack_pill for read-only research sessions only', () => {
+  const exec = (name, agentPreset) => ({ name, agent: { session: { header: { agentPreset } } } })
+  const denial = readonlyDenial(exec('pstack_pill', 'pstack-readonly'))
+  assert.ok(denial)
+  assert.equal(denial.info.code, 'PSTACK_READONLY')
+  assert.match(denial.reason, /只读研究代理/)
+  // Normal /pill use in a standard pstack session stays available.
+  assert.equal(readonlyDenial(exec('pstack_pill', 'standard')), undefined)
+  assert.equal(readonlyDenial(exec('pstack_pill', undefined)), undefined)
+  // The read-only preset still denies genuine file writers.
+  assert.ok(readonlyDenial(exec('write', 'pstack-readonly')))
 })
 
 test('global catalogue success does not authorize a session; blocked and empty pools differ', async t => {

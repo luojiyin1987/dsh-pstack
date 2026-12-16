@@ -2007,25 +2007,48 @@ window.__ModuleLoader__.load({
           return undefined
         }
         let alive = true
-        setState({ status: 'loading', actions: [] })
-        fetch(`${BASE}/actions?session=${encodeURIComponent(sessionId)}`, { credentials: 'same-origin' })
-          .then(async (response) => {
+        let inFlight = false
+        let pollTimer = null
+        const win = typeof window !== 'undefined' ? window : null
+        const doc = typeof document !== 'undefined' ? document : null
+
+        const load = async (initial) => {
+          if (inFlight) return
+          inFlight = true
+          if (initial) setState({ status: 'loading', actions: [] })
+          try {
+            const response = await fetch(`${BASE}/actions?session=${encodeURIComponent(sessionId)}`, {
+              credentials: 'same-origin',
+              cache: 'no-store',
+            })
             const data = await response.json().catch(() => null)
             if (!response.ok || data?.ok !== true) throw new Error(data?.reason || `HTTP ${response.status}`)
-            return data
-          })
-          .then((data) => {
             if (!alive) return
-            setState({
-              status: 'ready',
-              actions: Array.isArray(data.actions) ? data.actions : [],
-            })
-          })
-          .catch((error) => {
+            setState({ status: 'ready', actions: Array.isArray(data.actions) ? data.actions : [] })
+          } catch (error) {
             if (!alive) return
-            setState({ status: 'error', actions: [] })
-          })
-        return () => { alive = false }
+            // A transient failure must not blank a row the user can already see.
+            setState((previous) => (previous.status === 'ready' ? previous : { status: 'error', actions: [] }))
+          } finally {
+            inFlight = false
+            if (alive && pollTimer === null) {
+              pollTimer = setTimeout(() => { pollTimer = null; void load(false) }, 2000)
+            }
+          }
+        }
+
+        const refresh = () => { void load(false) }
+        const onVisibility = () => { if (doc?.visibilityState !== 'hidden') refresh() }
+        win?.addEventListener?.('focus', refresh)
+        doc?.addEventListener?.('visibilitychange', onVisibility)
+        void load(true)
+
+        return () => {
+          alive = false
+          if (pollTimer !== null) clearTimeout(pollTimer)
+          win?.removeEventListener?.('focus', refresh)
+          doc?.removeEventListener?.('visibilitychange', onVisibility)
+        }
       }, [sessionId])
 
       const actions = state.status === 'ready' && Array.isArray(state.actions) ? state.actions : []
