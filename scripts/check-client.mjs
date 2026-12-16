@@ -159,7 +159,6 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         return { ok: true, json: async () => ({ ok: true, session: request.session, taskMode: host.taskMode }) }
       }
       if (String(url).includes('/usage')) {
-        host.usageReads = (host.usageReads ?? 0) + 1
         if (host.rejectUsage) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'no session query service' }) }
         return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(host.usage ?? USAGE_PAYLOAD)) }
       }
@@ -696,33 +695,6 @@ if (card !== undefined) {
   icon().props.onMouseEnter({ currentTarget: target })
   instance.unmount(); instance.advanceTime(5000)
   if (instance.timerCount() !== 0) failures.push('unmount left an avatar hover timer')
-}
-
-// Stable, idle views should not keep querying the entire session tree.
-{
-  let reads = 0, busy = false
-  const host = { modeResponse: () => {
-    reads++
-    return { ok: true, json: async () => ({ mode: 'on', execution: null }) }
-  } }
-  const ui = loadClient({ host })
-  const render = () => ui.render(ui.seats['dsh-pstack-mode-mark'], { sessionId: 'idle', useSession: select => select({ running: busy }) })
-  render()
-  await ui.settle()
-  for (let i = 0; i < 60; i++) { ui.advanceTime(1000); await ui.settle() }
-  if (reads !== 5) failures.push(`expected initial mode read plus four idle polls in 60s, got ${reads}`)
-  busy = true
-  render()
-  ui.advanceTime(1000)
-  await ui.settle()
-  if (reads !== 6) failures.push('activity did not wake the mode poll within one second')
-  ui.unmount()
-  const usage = loadClient({ host })
-  usage.render(usage.seats.usage, { sessionId: 'usage-session' })
-  await usage.settle()
-  for (let i = 0; i < 60; i++) { usage.advanceTime(1000); await usage.settle() }
-  if (host.usageReads !== 5) failures.push(`expected five usage reads in 60 stable seconds, got ${host.usageReads}`)
-  usage.unmount()
 }
 
 // Task mode belongs to the current conversation, and leaves the pstack gate alone.

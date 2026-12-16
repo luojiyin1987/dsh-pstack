@@ -943,7 +943,7 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function useHostMode(props, typed, busy) {
+    function useHostMode(props, typed) {
       // Poll after dispatch too: the input snapshot can clear before the command
       // finishes, and command completion need not change any slot props.
       const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props),
@@ -961,10 +961,7 @@ window.__ModuleLoader__.load({
         let timer
         const session = props.sessionId ?? ''
         if (!session) return
-        updates.busy = busy
-        let delay = 1000
         const poll = () => {
-          updates.wake = null
           const revision = updates.revision
           const issued = ++updates.pollIssued
           return fetch(`${BASE}/mode?session=${encodeURIComponent(session)}`, { credentials: 'same-origin', signal: AbortSignal.timeout(4000) })
@@ -985,7 +982,6 @@ window.__ModuleLoader__.load({
             HOST_MODE.taskSwitchLockedReason = typeof data?.taskSwitchLockedReason === 'string' ? data.taskSwitchLockedReason : ''
             // A poll started before a successful save must not undo that save.
             if (revision === updates.revision) HOST_MODE.taskMode = data?.taskMode === true
-            delay = updates.busy || HOST_MODE.taskSwitchLocked || HOST_MODE.execution?.participants?.length ? 1000 : 15000
             setHostAnswer(previous => ({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution,
               pollGeneration: issued,
               taskModeAvailable: HOST_MODE.taskModeAvailable, taskWorker: HOST_MODE.taskWorker,
@@ -995,14 +991,7 @@ window.__ModuleLoader__.load({
           })
           .catch(() => {})
           .finally(() => {
-            if (!alive) return
-            if (updates.busy) delay = 1000
-            timer = setTimeout(poll, delay)
-            if (delay > 1000) updates.wake = () => {
-              updates.wake = null
-              clearTimeout(timer)
-              timer = setTimeout(poll, 1000)
-            }
+            if (alive) timer = setTimeout(poll, 1000)
           })
         }
         poll()
@@ -1011,11 +1000,6 @@ window.__ModuleLoader__.load({
           clearTimeout(timer)
         }
       }, [props.sessionId, typed])
-      // A status transition must not replace an in-flight switch/lock request.
-      React.useEffect(() => {
-        updates.busy = busy
-        if (busy) updates.wake?.()
-      }, [busy])
 
       return { mode: hostMode, execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
         hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
@@ -1049,10 +1033,9 @@ window.__ModuleLoader__.load({
 
     function ModeMark(props) {
       const typed = readTyped(props)
-      const busy = useBusy(props)
-      const [menu, setMenu] = React.useState(null)
       const { mode: hostMode, execution, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
-        hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed, busy || menu?.session === props.sessionId)
+        hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed)
+      const busy = useBusy(props)
 
       const gate = readGate()
       // Typing changes the mark immediately; polling confirms command completion.
@@ -1098,6 +1081,7 @@ window.__ModuleLoader__.load({
         document.fonts?.ready.then(measure)
         return () => { alive = false; observer.disconnect() }
       }, [modeNode])
+      const [menu, setMenu] = React.useState(null)
       const [save, setSave] = React.useState({ pending: false })
       const switchLocked = working || (taskModeAvailable !== false && (taskSwitchLocked || save.lockedError === true))
       const switchValue = save.session === props.sessionId && typeof save.visual === 'boolean' ? save.visual : taskMode
@@ -1604,8 +1588,6 @@ window.__ModuleLoader__.load({
           const body = await response.json().catch(() => null)
           if (!store.running || store.generation !== generation) return
           if (response.ok && body?.ok) {
-            const total = body.totals?.totalTokens
-            store.unchanged = Number.isFinite(total) && total === store.data?.totals?.totalTokens ? store.unchanged + 1 : 0
             store.data = { ...body, sourceSessionId: sessionId }
             store.error = ''
           } else {
@@ -1616,8 +1598,7 @@ window.__ModuleLoader__.load({
         } finally {
           if (store.running && store.generation === generation) {
             publishUsage(store)
-            const active = HOST_MODE.session === sessionId && (HOST_MODE.taskSwitchLocked || HOST_MODE.execution?.participants?.length)
-            store.timer = setTimeout(load, active || store.unchanged < 2 ? 2000 : 20000)
+            store.timer = setTimeout(load, 2000)
           }
         }
       }
@@ -1628,7 +1609,6 @@ window.__ModuleLoader__.load({
       const store = usageStoreFor(sessionId)
       if (store.running) return
       store.running = true
-      store.unchanged = 0
       store.generation += 1
       fetchUsage(store, sessionId, store.generation)
     }

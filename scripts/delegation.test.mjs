@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -29,9 +29,7 @@ test('one entry resolves its binding and forwards exact route/effort into the na
   assert.equal((await f.call()).access, 'read-only')
   const args = JSON.parse(f.dispatched[0].calls[0].arguments)
   assert.equal(f.dispatched[0].calls[0].name, 'pstack_delegate')
-  assert.ok(args.prompt.startsWith(await readFile(new URL('../assets/worker.md', import.meta.url), 'utf8')))
-  assert.match(args.prompt, /must not delegate again/)
-  assert.doesNotMatch(args.prompt, /Read .*worker\.md/)
+  assert.match(args.prompt, /^Read .*assets\/worker.md before anything else\./)
   assert.ok(args.prompt.endsWith(f.args.prompt))
   assert.deepEqual({ ...args, prompt: f.args.prompt }, { description: f.args.description, prompt: f.args.prompt, provider: 'vendor', model: 'code', reasoning_effort: 'high', agent_preset: 'pstack-readonly' })
   await assert.rejects(f.call({ ...f.args, access: 'workspace-write' }), /pstack_implement/)

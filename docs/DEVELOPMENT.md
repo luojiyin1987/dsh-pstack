@@ -57,14 +57,6 @@ For a registry release, first complete the checks above and confirm the intended
 
 Command semantics follow the [npm pack documentation](https://docs.npmjs.com/cli/v11/commands/npm-pack/) and [GitHub's Node.js CI guide](https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs).
 
-## Prompt and call budgets
-
-The mode provider loads `assets/entry.md` and active settings. The full `assets/SKILL.md` is a reference for specific workflows. Delegates receive `assets/worker.md` directly. Keep these entry texts short and use only the playbook and references needed for the task.
-
-The preflight notice groups equivalent roles and preserves pool order, routing failures and entry authorization. The runtime retains detailed evidence. Within one snapshot each distinct route and reasoning effort is resolved once. New task, authorization, selection, settings or explicit fallback changes trigger fresh checks.
-
-Run `node --test scripts/runtime.test.mjs scripts/verification-reuse.test.mjs` and `node scripts/check-client.mjs` to check the entry byte budget, metadata calls, review diagnostics and idle polling. Compare real task costs separately using matched sessions, task outputs, participant counts, uncached input, cache reads, output and independent CLI usage. A shorter prompt alone cannot establish a billing reduction.
-
 ## Implementation boundaries
 
 `index.js` loads the host schema, registers providers and connects services. The host half uses plain ES modules; `client.js` remains self-contained because the desktop loader differs from a normal web server.

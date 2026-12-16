@@ -236,7 +236,6 @@ test('spawn observation requires a registered child output and survives new task
   assert.equal((await f.prepare()).roles['feature-refactoring'].spawnVerified, false)
   child.append('assistant/message', { message: { source: { provider: 'openai', model: 'code' } } })
   result = await f.prepare()
-  assert.equal(result.memoized, true, 'a child response should update participation without re-probing')
   const observation = result.roles['feature-refactoring'].spawnObservation
   assert.equal(result.roles['feature-refactoring'].spawnVerified, true)
   assert.equal(result.pools.strong.selected.spawnVerified, true)
@@ -906,47 +905,4 @@ test('a repeated preflight reports that it answered from the shared memo', async
   assert.equal(second.memoized, true)
   const { memoized, ...rest } = second
   assert.deepEqual(rest, first, 'memoization must not change the resolved route evidence')
-})
-
-test('compact entry and preflight keep blocked bindings, pool order and authorization without duplicated diagnostics', async t => {
-  const f = await fixture(t)
-  const { apply } = await import('../index.js')
-  const { preflightNotice } = await import('../lib/session-runtime.mjs')
-  let provider, metadata = 0
-  const resolutions = []
-  const original = f.ctx.get, llm = original('llm')
-  const counted = { ...llm,
-    resolveModelInfo(...args) { metadata++; return llm.resolveModelInfo(...args) },
-    resolveCallConfig(config) { resolutions.push(config); return config },
-  }
-  f.ctx.get = name => name === 'llm' ? counted : original(name)
-  const config = { aliases: 'lean', models: { 'bug-fix': 'demo/code', 'feature-refactoring': 'demo/code' },
-    pools: { strong: 'demo/code,deepseek/flash@high', medium: 'deepseek/flash,deepseek/flash@high' } }
-  apply({ get: name => name === 'llm' ? counted : undefined, skills: { registerProvider: factory => { provider = factory() } } }, config)
-  const candidates = await provider.list()
-  const body = async name => (await provider.get(candidates.find(c => c.name === name))).content
-  const entry = await body('pstack')
-  assert.equal(entry, await body('lean'))
-  assert.equal(metadata, 0)
-  for (const token of ['todo_write', 'fallbackReason', 'pstack_verify', 'pstack_closeout', 'resourcePools', 'pstack_implement']) assert.ok(entry.includes(token))
-  const settings = normalizeConfig(config)
-  const result = await preflightSession(f.ctx, settings, f.agent)
-  const notice = preflightNotice(result, true, settings)
-  assert.match(notice, /本会话模型编排受限/)
-  assert.match(notice, /pool:strong=!demo\/code,deepseek\/flash@high/)
-  assert.doesNotMatch(notice, /spawnMessage|invocation|eligible|candidate|check-decisions/)
-  assert.equal(metadata, 2)
-  assert.deepEqual(resolutions.map(r => r.reasoningEffort ?? '').sort(), ['', 'high'])
-  assert.equal(result.pools.strong.selected.route, 'deepseek/flash')
-  assert.equal(result.roles['bug-fix'].status, 'blocked')
-  assert.ok(Buffer.byteLength(entry + notice) < 3500)
-})
-
-test('only successful review text omits duplicate input and transport data', async t => {
-  const f = await fixture(t)
-  const render = value => JSON.parse(f.definitions.get('pstack_verify').output.render({}, value)[0].text)
-  const pass = { verdict: 'PASS', taskScope: 'large', diagnostics: { stage: 'completed' }, evidence: 'receipt', id: 'id', summary: 'ok' }
-  assert.deepEqual(render(pass), { verdict: 'PASS', evidence: 'receipt', id: 'id', summary: 'ok' })
-  for (const verdict of ['ISSUES', 'BLOCKED']) assert.deepEqual(render({ ...pass, verdict }), { ...pass, verdict })
-  assert.equal(pass.taskScope, 'large')
 })

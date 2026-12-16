@@ -60,13 +60,10 @@ test('reuse off bypasses populated cache and performs two fresh reviews', async 
   const original = await readFile(cachePath, 'utf8')
   let cacheReads = 0
   f.options.readCache = async () => { cacheReads++; throw new Error('off must not read cache') }
-  let probes = 0
-  f.options.probeVersion = async () => { probes++; return '1' }
   const off = { ...f.settings, verificationReuse: 'off' }
   const a = await f.verify('review source', off), b = await f.verify('review source', off)
   assert.equal(f.count(), 3)
   assert.equal(cacheReads, 0)
-  assert.equal(probes, 0)
   assert.equal(a.reused, false); assert.equal(b.reused, false)
   assert.notEqual(a.id, b.id)
   assert.equal(await readFile(cachePath, 'utf8'), original)
