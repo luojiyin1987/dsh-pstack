@@ -8,6 +8,7 @@ DSH pstack 将 Lauren Tan 的 pstack 工作方法带到 DeepSeek Harness。你�
 - **多 Agent 讨论**　并排查看各个 Agent 的进展和结论，也可以开启人工确认，选定方案后再继续。每阶段人数上限可设为 1–5 人，默认 3 人。
 - **多会话协作**　最多同时运行 8 个工作会话，默认上限为 4 个。每个子会话都能独立开展多 Agent 讨论，只有父会话可以调度其他会话。
 - **交付验证**　研究代理以只读方式工作。可选的 Codex CLI 独立评审会对照任务启动时的模块状态检查改动，父会话负责整体验证。
+- **项目快捷动作**　在工作区放一份 `pstack.actions.json`，把打包、测试或推送命令变成输入框上方的快捷按钮，支持确认和输出显示。
 
 ## 安装
 
@@ -28,6 +29,42 @@ github:zzalancelot/dsh-pstack#main
 ```
 
 角色配置用于指导委派，配置后不会自动启动子代理。选择 `inherit` 可跟随当前会话模型。输入 `/pstack-off` 可退出工作流程，在同一对话中继续交流。
+
+## 项目快捷动作
+
+在工作区根目录添加 `pstack.actions.json`（或作为回退的 `.pstack/actions.json`），输入框上方就会出现快捷动作按钮。动作既可以是一条明确配置的 Shell 命令，使用当前会话的工作目录和沙箱策略执行；也可以是一段通过输入框发送给当前会话的 prompt。第三种 `remote-package` 动作会在宿主侧通过 DSH 远程插件直接跑完「构建 → 下载 → 部署」整条流水线，不向可见对话发送任何消息。`confirm` 默认为 `true`。
+
+```json
+{
+  "actions": [
+    {
+      "id": "build",
+      "label": "打包",
+      "description": "构建当前项目",
+      "command": "npm run build",
+      "confirm": false
+    },
+    {
+      "id": "push",
+      "label": "推送",
+      "command": "git push",
+      "confirm": true
+    },
+    {
+      "id": "package",
+      "label": "打包",
+      "prompt": "使用项目的打包 skill 并回报结果。",
+      "confirm": false
+    }
+  ]
+}
+```
+
+配置最多 8 个动作，支持 `id`、`label`、`command` **或** `prompt`，以及可选的 `description`、`cwd`、`timeoutMs`（1000–600000）和 `confirm`。`remote-package` 动作改为使用 `bundleCommand`、`bundleName`（`{sha8}` 模板）、`buildMessage`、`deployCommand`（`{localPath}` 模板）、包含 `backend`、`hostId`、`workspaceId`、`sessionId` 的 `remote` 对象，以及可选的 `waitMs`（10000–1200000，默认 600000）。命令与 `remote-package` 动作的结果显示在输出面板中；prompt 动作走正常的对话发送路径。无效条目会被静默跳过。没有配置文件、动作列表为空或没有有效动作时不显示这一行。修改文件后刷新页面即可重新读取。
+
+项目技能也会自动出现为快捷按钮。工作区 `.dsh/skills`（优先级较低的 `.agents/skills`）下可被用户调用的技能——无论是 `<name>/SKILL.md` 打包形式还是扁平的 `<name>.md` 文件——都会依据 frontmatter 里的 `name`、`description` 以及第一个 `#` 标题生成一个按钮。点击技能按钮会向输入框写入 `/<name>` 并提交，通过 DSH 命令路径调用该技能，而不是走宿主执行路由。
+
+你也可以在输入框用 `/pill` 直接创建 pill。`/pill <label> <command>` 把第一个空白分隔的词当作标签、其余内容当作 shell 命令；`/pill <label> -- <command>` 允许标签包含空格；`/pill <label> :: <prompt>` 保存一条 prompt 动作。新 pill 默认一键执行（`confirm` 为 `false`），之后可编辑 JSON 调整。命令会更新已存在的 `pstack.actions.json`；若只有 `.pstack/actions.json` 则更新它；两者都没有时新建根目录的 `pstack.actions.json`。
 
 ## 跨模块协作
 

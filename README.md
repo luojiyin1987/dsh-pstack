@@ -8,6 +8,7 @@ DSH pstack brings Lauren Tan's pstack workflow to DeepSeek Harness. Use `/pstack
 - **Multi-agent discussion.** See each agent's progress and conclusions side by side. You can choose a proposal before work continues. The participant limit is 1–5 per stage, with a default of 3.
 - **Multi-session work.** Run up to 8 worker sessions in parallel, with a default limit of 4. Each worker can run its own multi-agent discussion. Only the parent session schedules workers.
 - **Verification.** Research agents run read-only. Optional Codex CLI review checks the assigned module against its starting state. The parent verifies the integrated result.
+- **Project actions.** Put build, test or push commands in a workspace-local `pstack.actions.json`; they appear as compact shortcuts above the composer, with confirmation and captured output.
 
 ## Install
 
@@ -28,6 +29,42 @@ Confirm installation, enable the plugin and restart if prompted. Configure roles
 ```
 
 A role setting guides delegation. It does not launch an agent on its own. Use `inherit` to follow the session model. Enter `/pstack-off` to exit the workflow and continue in the same conversation.
+
+## Project actions
+
+Add a `pstack.actions.json` file at the workspace root (or `.pstack/actions.json` as a fallback) to place quick-action pills above the composer. An action is either an explicit shell command, run in the session's working directory under the session's sandbox policy, or a prompt that is sent through the composer to the current session. A third kind, `remote-package`, runs a build → download → deploy pipeline directly on the host through the DSH remote plugin, without sending any message to the visible conversation. `confirm` defaults to `true`.
+
+```json
+{
+  "actions": [
+    {
+      "id": "build",
+      "label": "打包",
+      "description": "Build the project",
+      "command": "npm run build",
+      "confirm": false
+    },
+    {
+      "id": "push",
+      "label": "推送",
+      "command": "git push",
+      "confirm": true
+    },
+    {
+      "id": "package",
+      "label": "打包",
+      "prompt": "Use the project's package skill and report the result.",
+      "confirm": false
+    }
+  ]
+}
+```
+
+The file may contain up to 8 actions. Supported fields are `id`, `label`, `command` **or** `prompt`, optional `description`, `cwd`, `timeoutMs` (1000–600000) and `confirm`. A `remote-package` action instead takes `bundleCommand`, `bundleName` (a `{sha8}` template), `buildMessage`, `deployCommand` (a `{localPath}` template), a `remote` object with `backend`, `hostId`, `workspaceId` and `sessionId`, plus optional `waitMs` (10000–1200000, default 600000). Command and `remote-package` results are shown in an output panel; prompt actions use the normal conversation send path. Invalid entries are skipped silently. A missing file, an empty action list, or a file with no valid actions shows no row. Refresh the page after editing the file to read it again.
+
+Project skills appear as pills automatically. A user-invocable skill under the workspace's `.dsh/skills` (or, at lower priority, `.agents/skills`) — either a `<name>/SKILL.md` bundle or a flat `<name>.md` file — surfaces with its frontmatter `name` and `description` and its first `#` heading as the label. Clicking a skill pill writes `/<name>` into the composer and submits it, so the skill runs through the normal DSH command path rather than the host route.
+
+You can also create a pill from the composer with `/pill`. `/pill <label> <command>` saves the first whitespace-separated token as the label and the rest as a shell command; `/pill <label> -- <command>` lets the label contain spaces; `/pill <label> :: <prompt>` saves a prompt action. New pills are one-click (`confirm` is `false`); edit the JSON later to change them. The command updates the existing `pstack.actions.json`, or `.pstack/actions.json` when only that file exists, or creates the root file otherwise.
 
 ## Work across modules
 

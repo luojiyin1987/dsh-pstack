@@ -11,6 +11,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { registerExitCommand } from './lib/exit-mode.mjs'
+import { registerPillCommand } from './lib/pill-command.mjs'
 import {
   DEFAULTS, DETECTED, LOCAL_CLIS, ROLES, POOLS, LEGACY_ROLES, LEGACY_POOLS,
   MODE_SKILL, MODE_OFF_SKILL, normalizeConfig, renderSettings,
@@ -245,6 +246,7 @@ export function apply(ctx, config) {
   registerDelegation(ctx, runtime)
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   const nativeExit = registerExitCommand(ctx, settings)
+  registerPillCommand(ctx)
   ctx.skills.registerProvider(() => createProvider(ctx, settings, nativeExit, collaboration, runtime))
   registerConfigRoute(ctx, settings, collaboration, runtime, tasks)
 }

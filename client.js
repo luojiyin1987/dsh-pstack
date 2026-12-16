@@ -1983,6 +1983,197 @@ window.__ModuleLoader__.load({
             }))))
     }
 
+    /**
+     * Project-local actions, read from `pstack.actions.json` in the current
+     * workspace. The host executes commands; this component only offers the
+     * click target and shows the captured output.
+     */
+    function ProjectActionsDock(props) {
+      const sessionId = typeof props.sessionId === 'string'
+        ? props.sessionId
+        : typeof props.session?.sessionId === 'string' ? props.session.sessionId
+          : typeof props.session?.id === 'string' ? props.session.id : ''
+      const [state, setState] = React.useState({ status: 'loading', actions: [] })
+      const [busy, setBusy] = React.useState('')
+      const [result, setResult] = React.useState(null)
+      const inputActions = props.inputActions
+      const currentDraft = typeof props.useInput === 'function'
+        ? props.useInput((input) => typeof input?.draft === 'string' ? input.draft : '')
+        : ''
+
+      React.useEffect(() => {
+        if (!sessionId) {
+          setState({ status: 'ready', actions: [] })
+          return undefined
+        }
+        let alive = true
+        setState({ status: 'loading', actions: [] })
+        fetch(`${BASE}/actions?session=${encodeURIComponent(sessionId)}`, { credentials: 'same-origin' })
+          .then(async (response) => {
+            const data = await response.json().catch(() => null)
+            if (!response.ok || data?.ok !== true) throw new Error(data?.reason || `HTTP ${response.status}`)
+            return data
+          })
+          .then((data) => {
+            if (!alive) return
+            setState({
+              status: 'ready',
+              actions: Array.isArray(data.actions) ? data.actions : [],
+            })
+          })
+          .catch((error) => {
+            if (!alive) return
+            setState({ status: 'error', actions: [] })
+          })
+        return () => { alive = false }
+      }, [sessionId])
+
+      const actions = state.status === 'ready' && Array.isArray(state.actions) ? state.actions : []
+
+      if (!sessionId || actions.length === 0) return null
+
+      const runAction = async (action) => {
+        if (busy) return
+        if (action.confirm === true) {
+          const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm(`运行「${action.label}」？\n\n${action.command || action.description || ''}`)
+            : false
+          if (!ok) return
+        }
+        setBusy(action.id)
+        setResult({ action, status: 'running' })
+        try {
+          const response = await fetch(`${BASE}/actions/run`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ session: sessionId, id: action.id, confirmed: action.confirm === true }),
+          })
+          const data = await response.json().catch(() => null)
+          if (!response.ok || data?.ok !== true) {
+            setResult({ action, status: 'error', error: data?.reason || `HTTP ${response.status}` })
+            return
+          }
+          const payload = data.result ?? {}
+          const success = payload.exitCode === 0 && payload.timedOut !== true && payload.aborted !== true
+          setResult({ action, status: success ? 'success' : 'failed', ...payload })
+        } catch (error) {
+          setResult({ action, status: 'error', error: String(error?.message ?? error) })
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const sendPrompt = (action) => {
+        if (busy) return
+        const notices = []
+        if (action.confirm === true) notices.push(`发送「${action.label}」？`)
+        if (currentDraft.trim() !== '') notices.push('当前输入框已有草稿，发送后会替换草稿。')
+        if (notices.length > 0) {
+          const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm(`${notices.join('\n\n')}\n\n${action.prompt}`)
+            : false
+          if (!ok) return
+        }
+        if (typeof inputActions?.setDraft !== 'function' || typeof inputActions?.submit !== 'function') {
+          setResult({ action, status: 'error', error: '当前输入框接口不可用。' })
+          return
+        }
+        inputActions.setDraft(action.prompt)
+        inputActions.submit()
+      }
+
+      const sendSkill = (action) => {
+        if (busy) return
+        const notices = []
+        if (action.confirm === true) notices.push(`调用「${action.label}」？`)
+        if (currentDraft.trim() !== '') notices.push('当前输入框已有草稿，发送后会替换草稿。')
+        if (notices.length > 0) {
+          const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm(`${notices.join('\n\n')}\n\n/${action.skill}`)
+            : false
+          if (!ok) return
+        }
+        if (typeof inputActions?.setDraft !== 'function' || typeof inputActions?.submit !== 'function') {
+          setResult({ action, status: 'error', error: '当前输入框接口不可用。' })
+          return
+        }
+        inputActions.setDraft(`/${action.skill}`)
+        inputActions.submit()
+      }
+
+      const actionNodes = actions.map((action) => h('button', {
+        key: action.id,
+        type: 'button',
+        'data-pstack-project-action': action.id,
+        'aria-label': `${action.label}：${action.description || action.command || action.prompt || (action.kind === 'skill' ? `/${action.skill}` : '')}`,
+        title: [action.description, action.command || action.prompt || (action.kind === 'skill' ? `/${action.skill}` : '')].filter(Boolean).join('\n'),
+        disabled: busy !== '',
+        onClick: () => action.kind === 'prompt' ? sendPrompt(action)
+          : action.kind === 'skill' ? sendSkill(action)
+            : void runAction(action),
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 12px',
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 999,
+          background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2))',
+          color: 'var(--dsw-alias-label-primary)', boxShadow: 'var(--dsw-elevation-panel)',
+          font: 'inherit', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap',
+          cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
+        },
+      }, busy === action.id ? `${action.label}…` : action.label))
+
+      const panel = result === null ? null : h('section', {
+        'data-testid': 'pstack-project-action-result',
+        'aria-label': `项目动作 ${result.action.label}`,
+        style: {
+          position: 'fixed', right: 18, bottom: 18, zIndex: 1200,
+          boxSizing: 'border-box', width: 'min(430px, calc(100vw - 36px))',
+          maxHeight: '62vh', display: 'flex', flexDirection: 'column',
+          background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2))',
+          color: 'var(--dsw-alias-label-primary)',
+          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 'var(--dsw-radius-lg, 12px)',
+          boxShadow: 'var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,.22))',
+          fontSize: 12, lineHeight: '18px', overflow: 'hidden',
+        },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+        h('strong', { style: { flex: '1 1 auto', fontSize: 13, fontWeight: 600 } }, result.action.label),
+        h('span', { role: 'status', style: { color: result.status === 'success'
+          ? 'var(--dsw-alias-state-success-primary)'
+          : result.status === 'running' ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-state-error-primary)' } },
+        result.status === 'running' ? '运行中…'
+          : result.status === 'success' ? '完成'
+            : result.status === 'failed' ? `未完成${typeof result.exitCode === 'number' ? ` · 退出码 ${result.exitCode}` : ''}` : '失败'),
+        h('button', {
+          type: 'button', 'aria-label': '关闭项目动作输出',
+          onClick: () => setResult(null),
+          style: { border: 0, background: 'transparent', color: 'var(--dsw-alias-label-tertiary)',
+            cursor: 'pointer', font: 'inherit', fontSize: 16, lineHeight: 1, padding: '0 2px' },
+        }, '×')),
+      result.status !== 'running' && h('div', { style: { padding: '8px 12px 0', color: 'var(--dsw-alias-label-tertiary)' } },
+        h('code', { style: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 6, padding: '4px 6px' } }, result.action.command || result.action.prompt || result.action.description || ''),
+        typeof result.durationMs === 'number' && h('span', { style: { display: 'block', marginTop: 4 } },
+          `${(result.durationMs / 1000).toFixed(1)}s${result.timedOut === true ? ' · 超时' : ''}${result.aborted === true ? ' · 已中止' : ''}`)),
+      result.status !== 'running' && h('div', { style: { minHeight: 0, overflowY: 'auto', padding: '8px 12px 12px' } },
+        result.status === 'error' || result.error
+          ? h('div', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)', whiteSpace: 'pre-wrap' } }, result.error || '执行失败')
+          : h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, lineHeight: '17px' } },
+            [result.stdout, result.stderr && `[stderr]\n${result.stderr}`].filter(Boolean).join('\n') || '（无输出）')))
+
+      return h('div', { 'data-testid': 'pstack-project-actions', role: 'group', 'aria-label': '项目快捷动作',
+        style: {
+          boxSizing: 'border-box', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center',
+          width: 'calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset))',
+          maxWidth: 'calc(var(--dsh-composer-card-max-width) - var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset))',
+          margin: '0 auto', padding: '0 2px',
+        } },
+      ...actionNodes,
+      result && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' && document.body
+        ? ReactDOM.createPortal(panel, document.body)
+        : result)
+    }
+
     const inject = ['slots']
 
     function apply(ctx) {
@@ -2033,6 +2224,9 @@ window.__ModuleLoader__.load({
       seat('conversation.input.dock',
         { name: 'conversation.input.dock', id: 'todo', order: 0, priority: -1 },
         TodoPlanDock)
+      seat('conversation.input.dock',
+        { name: 'conversation.input.dock', id: 'project-actions', order: 1 },
+        ProjectActionsDock)
       seat('conversation.composer.dock',
         { name: 'conversation.composer.dock', id: 'usage', order: 1, priority: -1 },
         ConversationUsagePill)

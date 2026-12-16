@@ -173,6 +173,26 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         if (host.rejectRecommend) return { ok: false, status: 502, json: async () => ({ ok: false, reason: 'model unavailable' }) }
         return { ok: true, status: 200, json: async () => ({ ok: true, recommendation: JSON.parse(JSON.stringify(host.recommendation ?? {})) }) }
       }
+      if (String(url).includes('/actions?')) {
+        host.actionListCalls = [...(host.actionListCalls ?? []), { url: String(url), credentials: options?.credentials }]
+        if (host.rejectActions) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'project actions unavailable' }) }
+        return { ok: true, status: 200, json: async () => ({ ok: true, file: 'pstack.actions.json', actions: host.actions ?? [], issues: host.actionIssues ?? [] }) }
+      }
+      if (String(url).endsWith('/actions/run')) {
+        const request = JSON.parse(options.body)
+        host.actionRuns = [...(host.actionRuns ?? []), request]
+        if (host.rejectActionRun) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'action unavailable' }) }
+        const action = (host.actions ?? []).find(item => item.id === request.id) ?? { id: request.id, label: request.id, command: '' }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            action,
+            result: { action, ...(host.actionResult ?? { exitCode: 0, stdout: 'build ok', stderr: '', durationMs: 20 }) },
+          }),
+        }
+      }
       if (String(url).endsWith('/config') && options?.method === 'POST') host.savedConfig = JSON.parse(options.body)
       if (String(url).endsWith('/health')) {
         host.healthInput = JSON.parse(options.body)
@@ -283,7 +303,7 @@ let executionPreview
 const { seats, registrations, render, settle } = loadClient()
 if (seats['dsh-pstack-audit']) failures.push('the removed composer verification card is still registered')
 
-const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'usage', 'pstack-usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout']
+const expected = [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack', 'dsh-pstack-mode-mark', 'usage', 'pstack-usage', 'pstack_collaboration', 'pstack_preflight', 'pstack_verify', 'pstack_closeout', 'project-actions']
 for (const key of expected) {
   if (typeof seats[key] !== 'function') failures.push(`no component registered for ${key}`)
 }
@@ -383,6 +403,98 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
     tree = draw()
     check(header(tree).props['aria-expanded'] === false && !find(tree, node => node.type === 'ul'), 'new plan inherited the previous expanded state')
   } catch (error) { failures.push(`todo dock: ${error.stack}`) }
+}
+
+// Project action pills read their configuration from the session workspace,
+// execute one action through the host route, and show the returned output.
+{
+  const host = {
+    actionIssues: ['ignored config issue'],
+    actions: [
+      { id: 'build', label: '打包', description: 'build it', command: 'npm run build', confirm: false, timeoutMs: 600000 },
+      { id: 'push', label: '推送', command: 'git push', confirm: true, timeoutMs: 120000 },
+    ],
+  }
+  const instance = loadClient({ host })
+  const component = instance.seats['project-actions']
+  const registration = instance.registrations.find(entry => entry.spec.name === 'conversation.input.dock' && entry.spec.id === 'project-actions')
+  const check = (condition, message) => { if (!condition) failures.push(`project actions: ${message}`) }
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...(node.children ?? []).flatMap(nodes)]
+  const text = node => typeof node === 'string' ? node : Array.isArray(node)
+    ? node.map(text).join('') : node?.children?.map(text).join('') ?? ''
+  const find = (tree, predicate) => nodes(tree).find(predicate)
+  const props = { sessionId: 'fixture' }
+  try {
+    check(registration?.spec.order === 1, 'missing input.dock registration')
+    check(instance.render(component, props) === null, 'loading state should render nothing')
+    await instance.settle()
+    let tree = instance.render(component, props)
+    const buttons = nodes(tree).filter(node => node.props?.['data-pstack-project-action'])
+    check(buttons.length === 2, 'expected two action buttons')
+    check(buttons.map(text).join(',').includes('打包,推送'), 'button labels missing')
+    check(!text(tree).includes('配置') && !text(tree).includes('不可用'), 'configuration issues must not render a pill')
+    check(host.actionListCalls?.[0]?.url.includes('session=fixture') && host.actionListCalls[0].credentials === 'same-origin', 'action list request missing session')
+    buttons[0].props.onClick()
+    await instance.settle()
+    tree = instance.render(component, props)
+    const panel = find(tree, node => node.props?.['data-testid'] === 'pstack-project-action-result')
+    check(panel !== undefined, 'result panel missing after action')
+    check(text(panel).includes('打包') && text(panel).includes('完成') && text(panel).includes('build ok'), 'result panel content missing')
+    check(host.actionRuns?.length === 1 && host.actionRuns[0].id === 'build' && host.actionRuns[0].confirmed === false, 'action run request missing')
+  } catch (error) { failures.push(`project actions: ${error.stack}`) }
+}
+
+// With no configured actions the composer row stays absent, even when the
+// project file has an issue.
+{
+  const instance = loadClient({ host: { actions: [], actionIssues: ['bad config'] } })
+  const component = instance.seats['project-actions']
+  if (instance.render(component, { sessionId: 'fixture' }) !== null) failures.push('project actions: loading row should be absent')
+  await instance.settle()
+  if (instance.render(component, { sessionId: 'fixture' }) !== null) failures.push('project actions: empty action list must hide the row')
+}
+
+// A prompt action writes its prompt through the public composer actions and
+// submits it; the host shell route is not involved.
+{
+  const instance = loadClient({ host: { actions: [{ id: 'package', label: '打包', kind: 'prompt', prompt: '按项目 skill 打包', confirm: false }] } })
+  const component = instance.seats['project-actions']
+  const calls = []
+  const props = { sessionId: 'fixture', inputActions: { setDraft: text => calls.push(['draft', text]), submit: () => calls.push(['submit']) } }
+  try {
+    instance.render(component, props)
+    await instance.settle()
+    const tree = instance.render(component, props)
+    const button = tree.children.find(node => node?.props?.['data-pstack-project-action'] === 'package')
+    if (button === undefined) failures.push('project actions: prompt button missing')
+    else button.props.onClick()
+    if (calls.length !== 2 || calls[0][0] !== 'draft' || calls[0][1] !== '按项目 skill 打包' || calls[1][0] !== 'submit') {
+      failures.push('project actions: prompt action did not set and submit the composer draft')
+    }
+  } catch (error) { failures.push(`project actions prompt: ${error.stack}`) }
+}
+
+// A skill action writes `/<skill>` through the public composer actions and
+// submits it; the host /actions/run route is not involved.
+{
+  const host = { actions: [{ id: 'skill-h133-package', label: 'H133 打包', description: '打包并部署', kind: 'skill', skill: 'h133-package', confirm: false }] }
+  const instance = loadClient({ host })
+  const component = instance.seats['project-actions']
+  const calls = []
+  const props = { sessionId: 'fixture', inputActions: { setDraft: text => calls.push(['draft', text]), submit: () => calls.push(['submit']) } }
+  try {
+    instance.render(component, props)
+    await instance.settle()
+    const tree = instance.render(component, props)
+    const button = tree.children.find(node => node?.props?.['data-pstack-project-action'] === 'skill-h133-package')
+    if (button === undefined) failures.push('project actions: skill button missing')
+    else button.props.onClick()
+    if (calls.length !== 2 || calls[0][0] !== 'draft' || calls[0][1] !== '/h133-package' || calls[1][0] !== 'submit') {
+      failures.push('project actions: skill action did not set /<skill> and submit')
+    }
+    if ((host.actionRuns ?? []).length !== 0) failures.push('project actions: skill action must not call /actions/run')
+  } catch (error) { failures.push(`project actions skill: ${error.stack}`) }
 }
 
 for (const key of [`${PACKAGE_NAME}#skill-pstack`, PACKAGE_NAME, 'dsh-pstack#skill-pstack', 'dsh-pstack']) {
