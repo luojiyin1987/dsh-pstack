@@ -35,12 +35,19 @@ if(mode!=='empty') await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'
   const settings = normalizeConfig({ models: { 'feature-refactoring': 'openai/code', 'judgment-and-prose': 'deepseek/flash', requirements: 'cli:codex', verification: 'cli:codex' },
     cliPaths: { codex: binary }, verificationCli: 'codex', pools: { strong: 'openai/code@high,deepseek/pro@max', medium: 'deepseek/flash@high', weak: '' } })
   const hooks = new Map(), definitions = new Map(), store = new Map()
+  const subagents = {
+    calls: [],
+    async listDescendants(id) { this.calls.push(['listDescendants', id]); return [] },
+    async interrupt(id, authority) { this.calls.push(['interrupt', id, authority]) },
+  }
   const ctx = {
     on: (name, callback) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback) },
     get: name => name === 'llm' ? { resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'high' }, { id: 'max' }] } }), resolveCallConfig: async value => value }
       : name === 'tools' ? { get: name => name === 'subagent' ? { parameters: { properties: { provider: {}, model: {}, reasoning_effort: {} } } } : definitions.get(name),
         register: (definition, options) => { definitions.set(definition.name, { ...definition, options }); return () => {} } }
-      : name === 'sessions' ? { get: id => store.get(id), list: () => [...store.values()] } : undefined,
+      : name === 'sessions' ? { get: id => store.get(id), list: () => [...store.values()] }
+      : name === 'subagents' ? subagents
+      : undefined,
   }
   const emit = (name, ...args) => { for (const callback of hooks.get(name) ?? []) callback(...args) }
   const session = (id, parentSession) => {
@@ -62,7 +69,7 @@ if(mode!=='empty') await writeFile(dest,JSON.stringify({verdict:'PASS',summary:'
   const prepare = (args = {}, owner = agent) => runtime.prepare(args, { agent: owner, signal: new AbortController().signal })
   const call = (name, args = {}, owner = agent) => definitions.get(name).execute(args, { agent: owner, callId: `call-${name}`, signal: new AbortController().signal })
   const before = args => hooks.get('tools/pre-execute')[0]({ agent, name: 'subagent', arguments: args }, async () => ({ kind: 'allow' }))
-  return { cwd, settings, ctx, hooks, definitions, store, session, parent, agent, runtime, prepare, call, emit, before, binary }
+  return { cwd, settings, ctx, hooks, definitions, store, session, parent, agent, runtime, prepare, call, emit, before, binary, subagents }
 }
 
 test('preflight uses live parent selection and preserves namespaced model ids', async t => {
@@ -919,4 +926,54 @@ test('a repeated preflight reports that it answered from the shared memo', async
   assert.equal(second.memoized, true)
   const { memoized, ...rest } = second
   assert.deepEqual(rest, first, 'memoization must not change the resolved route evidence')
+})
+
+test('a root turn/end abort interrupts native subagent descendants, completion does not', async t => {
+  const f = await fixture(t)
+  await f.prepare()
+  const child = f.session('native-child', 'parent')
+  f.emit('subagent/start', { id: child.id, parentSessionId: 'parent', runId: 'abort-run' })
+  f.subagents.listDescendants = async id => { f.subagents.calls.push(['listDescendants', id]); return [{ kind: 'child', id: child.id }] }
+
+  f.parent.append('turn/end', { reason: { kind: 'aborted' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.ok(f.subagents.calls.some(call => call[0] === 'listDescendants' && call[1] === 'parent'))
+  assert.ok(f.subagents.calls.some(call => call[0] === 'interrupt' && call[1] === child.id && call[2].kind === 'user'))
+
+  // Normal completion must not interrupt descendants.
+  f.subagents.calls.length = 0
+  f.parent.append('turn/end', { reason: { kind: 'completed' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(f.subagents.calls.length, 0)
+})
+
+test('subagent interruption tolerates a missing service and per-child errors', async t => {
+  const f = await fixture(t)
+  await f.prepare()
+  // A missing subagents service must not throw during the abort cascade.
+  const originalGet = f.ctx.get
+  f.ctx.get = name => name === 'subagents' ? undefined : originalGet(name)
+  f.parent.append('turn/end', { reason: { kind: 'aborted' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+
+  // One failing child must not prevent the remaining children from stopping.
+  f.ctx.get = originalGet
+  f.subagents.listDescendants = async id => [{ kind: 'child', id: 'bad-child' }, { kind: 'child', id: 'good-child' }, { kind: 'other', id: 'ignored' }]
+  const interrupted = []
+  f.subagents.interrupt = async (id, authority) => { interrupted.push([id, authority]); if (id === 'bad-child') throw new Error('interrupt failed') }
+  f.parent.append('turn/end', { reason: { kind: 'aborted' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.deepEqual(interrupted, [['bad-child', { kind: 'user' }], ['good-child', { kind: 'user' }]])
+})
+
+test('a non-pstack aborted session does not list or interrupt native subagent descendants', async t => {
+  const f = await fixture(t)
+  const plain = f.session('plain-session')
+  f.subagents.listDescendants = async id => { f.subagents.calls.push(['listDescendants', id]); return [{ kind: 'child', id: 'plain-child' }] }
+  f.subagents.interrupt = async id => { f.subagents.calls.push(['interrupt', id, { kind: 'user' }]) }
+
+  plain.append('turn/end', { reason: { kind: 'aborted' } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(f.subagents.calls.filter(call => call[0] === 'listDescendants').length, 0)
+  assert.equal(f.subagents.calls.filter(call => call[0] === 'interrupt').length, 0)
 })

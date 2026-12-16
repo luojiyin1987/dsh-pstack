@@ -97,7 +97,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.deepEqual(names(worker), [], 'ordinary session')
   assert.deepEqual(names(agent), common)
   await tasks.setEnabled(session.id, true)
-  assert.deepEqual(names(agent), [...common, 'pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control'].sort())
+  assert.deepEqual(names(agent), [...common, 'pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control', 'pstack_task_batch'].sort())
   let sequence = 0
   const run = async (name, args) => {
     const batch = await tools.execute({ agent, signal: new AbortController().signal,

@@ -64,7 +64,7 @@ const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', wr
 
 test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
   const f = await fixture(t)
-  assert.equal(f.definitions.size, 5)
+  assert.equal(f.definitions.size, 6)
   for (const { definition, argumentCount } of f.definitions.values()) {
     assert.equal(typeof definition.output.schema.type, 'string')
     assert.equal(argumentCount, 2)
@@ -87,7 +87,7 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 
 test('late optional services enable already registered task tools dynamically', async t => {
   const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] })
-  assert.deepEqual([...f.definitions.keys()], [...['create', 'control', 'output', 'status'].map(name => `pstack_task_${name}`), 'pstack_resource'])
+  assert.deepEqual([...f.definitions.keys()], [...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
@@ -353,6 +353,629 @@ test('an accepted cancellation without confirmed quiescence keeps the task live 
   assert.equal((await f.tasks.get(f.root, task.id)).resource.state, 'held')
   assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
   await assert.rejects(f.tasks.setEnabled('root', false), { code: 'PSTACK_TASK_MODE_LOCKED' })
+})
+
+test('a root turn/end aborted cancels every unfinished task without scheduling replacements', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-a'] })
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-b'] })
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'queued')
+  const creates = f.calls.filter(call => call[0] === 'create').length
+  assert.equal(creates, 1)
+
+  // A normal completed turn must not cancel tasks.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal((await f.tasks.get(f.root, a.id)).status, 'running')
+  assert.equal((await f.tasks.get(f.root, b.id)).status, 'queued')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0)
+
+  // The root stop button aborts the turn; the cascade runs asynchronously.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const deadline = Date.now() + 2000
+  let statuses = []
+  while (Date.now() < deadline) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    statuses = data.tasks.map(task => task.status)
+    if (statuses.every(status => status === 'cancelled')) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.deepEqual(statuses, ['cancelled', 'cancelled'])
+  // Active child cancellation is requested; the queued task is never scheduled.
+  assert.ok(f.calls.some(call => call[0] === 'cancel' && call[1].sessionId === a.sessionId))
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, creates)
+  assert.equal(f.calls.filter(call => call[0] === 'prompt').length, 1)
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, false)
+})
+
+test('an in-flight refresh observing a finishing worker cannot dispatch queued work after Stop', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-a'] })
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-b'] })
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'queued')
+  const creates = f.calls.filter(call => call[0] === 'create').length
+  const prompts = f.calls.filter(call => call[0] === 'prompt').length
+  assert.equal(creates, 1)
+
+  // The worker is idle and carries a valid delivery receipt, so a refresh that
+  // observes it would complete it and then schedule the queued replacement.
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+
+  // Hold the coordinator lock inside the refresh's observation of the worker.
+  const realState = f.services.sessionController.state
+  let releaseObserve
+  const observeGate = new Promise(resolve => { releaseObserve = resolve })
+  f.services.sessionController.state = ({ sessionId }) =>
+    sessionId === a.sessionId ? observeGate.then(() => realState({ sessionId })) : realState({ sessionId })
+
+  const inFlight = f.tasks.list(f.root)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // Stop arrives while the refresh still owns the coordinator lock.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  releaseObserve()
+  await inFlight
+
+  // Let the queued abort cascade settle and mark the queued task cancelled.
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    if (data.tasks.some(task => task.status === 'cancelled') && !data.tasks.some(task => task.status === 'queued')) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  // The queued replacement was never created or prompted.
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, creates)
+  assert.equal(f.calls.filter(call => call[0] === 'prompt').length, prompts)
+
+  // The abort marker clears once the cascade settles, so a later normal turn
+  // can still schedule new work.
+  const c = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-c'] })
+  assert.equal(c.status, 'running')
+})
+
+test('Stop during an active scheduling pass neither prompts nor starts the next queued task', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-a'] })
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-b'] })
+  const c = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-c'] })
+  const d = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-d'] })
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'running')
+  assert.equal(c.status, 'queued')
+  assert.equal(d.status, 'queued')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 2)
+  assert.equal(f.calls.filter(call => call[0] === 'prompt').length, 2)
+
+  // Free both slots by completing the running tasks, then hold the next child
+  // creation inside the scheduling pass that would start the queued tasks.
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+  f.states.set(b.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, b)
+
+  const realCreate = f.services.sessionController.create
+  let releaseCreate
+  let createCalls = 0
+  let held = false
+  const createGate = new Promise(resolve => { releaseCreate = resolve })
+  f.services.sessionController.create = async request => {
+    if (++createCalls === 1) {
+      held = true
+      await createGate
+    }
+    return realCreate(request)
+  }
+
+  const inFlight = f.tasks.list(f.root)
+  const deadline = Date.now() + 2000
+  while (!held && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(held, true, 'the scheduling pass must reach the held child creation')
+
+  // Stop arrives while start() is awaiting controller.create, before it can
+  // prompt the newly created child or iterate to the next queued task.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  releaseCreate()
+  await inFlight
+
+  // Let the queued abort cascade settle: the created child is cancelled and the
+  // remaining queued task is marked cancelled without ever being scheduled.
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const settle = Date.now() + 2000
+  let statuses = []
+  while (Date.now() < settle) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    statuses = data.tasks.map(task => task.status)
+    if (!statuses.some(status => status === 'queued' || status === 'starting')) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.deepEqual(statuses, ['completed', 'completed', 'cancelled', 'cancelled'])
+  // Only the already-in-flight third child was created; the fourth queued task
+  // was never created, and neither was ever prompted after Stop.
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 3)
+  assert.equal(f.calls.filter(call => call[0] === 'prompt').length, 2)
+  const cancels = f.calls.filter(call => call[0] === 'cancel')
+  assert.equal(cancels.length, 1)
+  assert.equal(cancels[0][1].sessionId, 'child-3')
+})
+
+test('a refresh queued before Stop cannot finalize an unprompted child the cascade must cancel', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+
+  // Hold start() after the child identity is persisted but before prompting, so
+  // the task is LIVE ('starting') with a child that has never been prompted.
+  let releaseFlush, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { releaseFlush = resolve })
+  f.services.sessions.flush = async () => { entered(); await gate }
+
+  const creating = f.tasks.create(f.root, taskArgs)
+  await ready
+
+  // The child exists but has not been prompted; report it idle/unprompted.
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const task = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+  assert.equal(task.status, 'starting')
+  assert.ok(task.sessionId)
+  f.states.set(task.sessionId, { running: false, queue: [], pendingInput: [] })
+
+  // Queue a coordinator refresh (list) before Stop is requested; it will run
+  // ahead of the abort cascade inside the coordinator lock.
+  const listing = f.tasks.list(f.root)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // Stop arrives while start() still owns the lock and a refresh is queued.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  releaseFlush()
+  await creating
+
+  // The queued refresh runs before the cascade. It must not mark the unprompted
+  // child failed or completed, or retire its resources, so the cascade can still
+  // find and cancel it.
+  const observed = await listing
+  assert.equal(observed[0].status, 'starting', 'the queued refresh must not finalize an unprompted child')
+
+  // Let the abort cascade settle and cancel the created child.
+  const deadline = Date.now() + 2000
+  let statuses = []
+  while (Date.now() < deadline) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    statuses = data.tasks.map(item => item.status)
+    if (statuses.every(status => status === 'cancelled')) break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.deepEqual(statuses, ['cancelled'])
+  // Cancellation of the created child is requested exactly once, and the child
+  // was never prompted after Stop.
+  assert.equal(f.calls.filter(call => call[0] === 'cancel' && call[1].sessionId === task.sessionId).length, 1)
+  assert.equal(f.calls.filter(call => call[0] === 'prompt').length, 0)
+})
+
+test('abort cascade drops a live starting task that never created a child', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  // Simulate a crash that persisted 'starting' before a child was created.
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = JSON.parse(await readFile(path, 'utf8'))
+  data.tasks.push({ id: 'task-1', status: 'starting', title: 'orphan', prompt: 'x',
+    shared: true, writeScopes: ['module-a'], createdAt: Date.now(), updatedAt: Date.now() })
+  await writeFile(path, JSON.stringify(data))
+
+  f.make()
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+  const deadline = Date.now() + 2000
+  let status
+  while (Date.now() < deadline) {
+    const persisted = JSON.parse(await readFile(path, 'utf8'))
+    status = persisted.tasks[0]?.status
+    if (status === 'cancelled') break
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.equal(status, 'cancelled')
+  // No child exists, so neither a cancellation nor a replacement is requested.
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0)
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 0)
+})
+
+// A later normal turn schedules once the abort cascade has cleared its marker.
+// Retry (and retire any task queued while the marker was still set) so the
+// assertion is deterministic instead of racing the async cascade.
+async function startFresh(f, scope) {
+  const deadline = Date.now() + 3000
+  let task
+  while (Date.now() < deadline) {
+    task = await f.tasks.create(f.root, { ...taskArgs, writeScopes: [scope] })
+    if (task.status === 'running') return task
+    if (task.status !== 'queued') break
+    await f.tasks.cancel(f.root, task.id)
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  return task
+}
+
+for (const phase of ['create', 'resolve', 'flush', 'prompt']) {
+  test(`Stop during a stalled ${phase} releases the lock, cancels the child and lets a new turn schedule`, { timeout: 6000 }, async t => {
+    const f = await fixture(t, { concurrency: 1 })
+    await f.tasks.setEnabled('root', true)
+    let release, entered
+    const ready = new Promise(resolve => { entered = resolve })
+    const gate = new Promise(resolve => { release = resolve })
+
+    // Hold the target startup wait in flight so it cannot resolve on its own.
+    if (phase === 'create') {
+      const real = f.services.sessionController.create
+      f.services.sessionController.create = async request => { entered(); await gate; return real(request) }
+    } else if (phase === 'resolve') {
+      const real = f.services.sessionController.resolveAgent
+      f.services.sessionController.resolveAgent = async id => { entered(); await gate; return real(id) }
+    } else if (phase === 'flush') {
+      f.services.sessions.flush = async () => { entered(); await gate }
+    } else {
+      // Record the prompt launch immediately so "no further prompt" is verifiable.
+      f.services.sessionController.prompt = request => {
+        f.calls.push(['prompt', request])
+        entered()
+        return gate.then(() => ({ accepted: true }))
+      }
+    }
+
+    const creating = f.tasks.create(f.root, taskArgs)
+    await ready
+
+    // Stop while the startup wait is still in flight.
+    f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+    // start() must release the coordinator lock promptly without the gate resolving.
+    let timer
+    const created = await Promise.race([creating, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${phase}: start did not release the lock after Stop`)), 1500)
+    })]).finally(() => clearTimeout(timer))
+    assert.equal(created.status, phase === 'create' ? 'cancelled' : 'starting')
+
+    // No further prompt is launched after Stop.
+    const prompts = f.calls.filter(call => call[0] === 'prompt').length
+    assert.equal(prompts, phase === 'prompt' ? 1 : 0)
+
+    // Release the gate: a late create resolves, or the cascade finishes the rest.
+    release()
+
+    // The child must be cancelled (late create, or the cascade for advertised
+    // children) and never orphaned; the prompt count must not grow.
+    const settle = Date.now() + 2000
+    let childCancel = null
+    while (Date.now() < settle) {
+      childCancel = f.calls.find(call => call[0] === 'cancel' && /^child-/.test(call[1]?.sessionId ?? ''))
+      if (childCancel) break
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.ok(childCancel, `${phase}: the child must be cancelled, not orphaned`)
+    assert.equal(f.calls.filter(call => call[0] === 'prompt').length, prompts)
+
+    // A new turn can schedule normally once the cascade clears the marker.
+    const fresh = await startFresh(f, 'fresh-' + phase)
+    assert.equal(fresh.status, 'running')
+  })
+}
+
+test('a create resolving in the same turn as Stop cancels its child and leaves no orphan', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  // Resolve create in the same turn as Stop: once create settles, queue Stop to
+  // fire before the caller's continuation, so the race has already rejected and
+  // discarded the resolved identity when the abort catch runs. The catch must
+  // still cancel the child from the independently captured identity.
+  const realCreate = f.services.sessionController.create
+  f.services.sessionController.create = async request => {
+    const created = await realCreate(request)
+    queueMicrotask(() => f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } }))
+    return created
+  }
+  const task = await f.tasks.create(f.root, taskArgs)
+  assert.equal(task.status, 'cancelled')
+  const settle = Date.now() + 2000
+  let cancel
+  while (Date.now() < settle) {
+    cancel = f.calls.find(call => call[0] === 'cancel' && /^child-/.test(call[1]?.sessionId ?? ''))
+    if (cancel) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.ok(cancel, 'the child resolved in the same turn must be cancelled, not orphaned')
+  const state = f.states.get(cancel[1].sessionId)
+  assert.equal(state.running, false)
+  assert.equal(state.queue.length, 0)
+  assert.equal(state.pendingInput.length, 0)
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1)
+})
+
+test('a prompt admitted after Stop is cancelled and confirmed quiescent by its admission continuation', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  // Hold the prompt admission until after Stop, then admit it late. The
+  // admission restarts the child; the admission continuation (not the cascade,
+  // which defers to the still-pending prompt) must cancel it back to idle and
+  // mark the task cancelled.
+  let releasePrompt, entered, admitted = false
+  const ready = new Promise(resolve => { entered = resolve })
+  const promptGate = new Promise(resolve => { releasePrompt = resolve })
+  f.services.sessionController.prompt = request => {
+    f.calls.push(['prompt', request])
+    entered()
+    return promptGate.then(() => {
+      f.states.set(request.sessionId, { running: true, queue: [], pendingInput: [] })
+      admitted = true
+      return { accepted: true }
+    })
+  }
+
+  const creating = f.tasks.create(f.root, taskArgs)
+  await ready
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const child = JSON.parse(await readFile(file, 'utf8')).tasks[0].sessionId
+
+  // Stop while the prompt is still in flight.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+  // start() must release the lock without waiting for the held prompt.
+  let timer
+  const created = await Promise.race([creating, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('prompt admission did not release the lock after Stop')), 1500)
+  })]).finally(() => clearTimeout(timer))
+  assert.equal(created.status, 'starting')
+
+  // Admit the prompt late, after the cascade has deferred to it.
+  releasePrompt()
+
+  // Final state: the late-admitted child is cancelled and idle, and the task is
+  // marked cancelled by the admission continuation — not merely that a cancel
+  // call was issued. First require the late admission to actually occur
+  // (restarting the child), then require it to be cancelled back to idle.
+  const settle = Date.now() + 2000
+  while (Date.now() < settle && !admitted) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(admitted, true, 'the late prompt admission must actually occur')
+  let persisted
+  while (Date.now() < settle) {
+    persisted = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+    if (persisted.status === 'cancelled') break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(persisted.status, 'cancelled')
+  const state = f.states.get(child)
+  assert.equal(state.running, false, 'the late-admitted child must end idle')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel' && call[1].sessionId === child).length, 1)
+})
+
+test('a late prompt admission whose re-cancel fails keeps the task live, leased and tracked', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  // Hold the prompt admission, then admit it late (after Stop) and reject the
+  // re-cancel. The admission continuation must keep the task live/retained with
+  // the child still tracked, not finalize it into a terminal orphan.
+  let releasePrompt, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const promptGate = new Promise(resolve => { releasePrompt = resolve })
+  f.services.sessionController.prompt = request => {
+    f.calls.push(['prompt', request])
+    entered()
+    return promptGate.then(() => {
+      f.states.set(request.sessionId, { running: true, queue: [], pendingInput: [] })
+      return { accepted: true }
+    })
+  }
+
+  const creating = f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-0'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  await ready
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const task = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+  const child = task.sessionId
+
+  // Stop while the prompt is still in flight.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+  // start() must release the lock without waiting for the held prompt.
+  let timer
+  const created = await Promise.race([creating, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('prompt admission did not release the lock after Stop')), 1500)
+  })]).finally(() => clearTimeout(timer))
+  assert.equal(created.status, 'starting')
+
+  // Acquire an exclusive lease once the lock is free. This chains behind the
+  // cascade lock, so it also proves the cascade deferred instead of finalizing
+  // the still-pending task: no cancellation has been issued yet.
+  const agent = f.agents.get(child)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0, 'the cascade must defer to the pending admission, not cancel it')
+
+  // Reject cancellation of this child so the continuation's re-cancel fails.
+  const realCancel = f.services.sessionController.cancel
+  f.services.sessionController.cancel = request => {
+    f.calls.push(['cancel', request])
+    if (request.sessionId === child) throw new Error('cancellation rejected')
+    return realCancel(request)
+  }
+
+  // Admit the prompt late, after the cascade has skipped the task.
+  releasePrompt()
+
+  const settle = Date.now() + 2000
+  let persisted
+  while (Date.now() < settle) {
+    persisted = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+    if (persisted.error) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.match(persisted.error, /cancellation rejected/)
+  assert.equal(persisted.status, 'starting', 'the task must stay live, not terminal')
+  assert.equal(persisted.sessionId, child, 'the child must stay tracked')
+  assert.ok(persisted.resourceLease, 'the lease must not be reclaimed')
+  assert.equal(f.states.get(child).running, true, 'the late-admitted child stays running (tracked, not orphaned)')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+})
+
+test('a refresh after the abort marker clears keeps a pending-admission task live, and a later failed re-cancel does not orphan it', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  let releasePrompt, entered, admitted = false
+  const ready = new Promise(resolve => { entered = resolve })
+  const promptGate = new Promise(resolve => { releasePrompt = resolve })
+  f.services.sessionController.prompt = request => {
+    f.calls.push(['prompt', request])
+    entered()
+    return promptGate.then(() => {
+      f.states.set(request.sessionId, { running: true, queue: [], pendingInput: [] })
+      admitted = true
+      return { accepted: true }
+    })
+  }
+
+  const creating = f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-0'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  await ready
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const child = JSON.parse(await readFile(file, 'utf8')).tasks[0].sessionId
+
+  // Stop while the prompt is still in flight.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+  // start() releases the lock without waiting for the held prompt.
+  let timer
+  const created = await Promise.race([creating, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('prompt admission did not release the lock after Stop')), 1500)
+  })]).finally(() => clearTimeout(timer))
+  assert.equal(created.status, 'starting')
+
+  // The abort cascade defers to the still-pending admission and clears its
+  // marker; no cancellation is issued yet.
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0)
+
+  // A later list/refresh must not finalize or retire the idle starting child
+  // while its prompt admission is still pending, even with the marker cleared.
+  const listed = await f.tasks.list(f.root)
+  assert.equal(listed[0].status, 'starting', 'a pending admission must keep the task live, not terminal')
+  assert.equal((await f.tasks.get(f.root, listed[0].id)).sessionId, child)
+
+  // Reject cancellation so the admission continuation's re-cancel fails.
+  f.services.sessionController.cancel = request => {
+    f.calls.push(['cancel', request])
+    if (request.sessionId === child) throw new Error('cancellation rejected')
+    return { accepted: true }
+  }
+  releasePrompt()
+
+  const settle = Date.now() + 2000
+  let persisted
+  while (Date.now() < settle) {
+    persisted = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+    if (persisted.error) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(admitted, true, 'the late prompt admission must actually occur')
+  assert.match(persisted.error, /cancellation rejected/)
+  assert.equal(persisted.status, 'starting', 'the task must stay live, not terminal')
+  assert.equal(persisted.sessionId, child, 'the child must stay tracked')
+  assert.equal(f.states.get(child).running, true, 'the late-admitted child stays running (tracked, not orphaned)')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+})
+
+test('an explicit cancel while admission is pending is deferred and leaves the task live, leased and tracked', { timeout: 6000 }, async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  let releasePrompt, entered
+  const ready = new Promise(resolve => { entered = resolve })
+  const promptGate = new Promise(resolve => { releasePrompt = resolve })
+  f.services.sessionController.prompt = request => {
+    f.calls.push(['prompt', request])
+    entered()
+    return promptGate.then(() => {
+      f.states.set(request.sessionId, { running: true, queue: [], pendingInput: [] })
+      return { accepted: true }
+    })
+  }
+
+  const creating = f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-0'], resourcePools: [{ name: 'board', candidates: ['board-A'] }] })
+  await ready
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const child = JSON.parse(await readFile(file, 'utf8')).tasks[0].sessionId
+
+  // Stop while the prompt is still in flight.
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+
+  // start() releases the lock without waiting for the held prompt.
+  let timer
+  const created = await Promise.race([creating, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('prompt admission did not release the lock after Stop')), 1500)
+  })]).finally(() => clearTimeout(timer))
+  assert.equal(created.status, 'starting')
+
+  // Acquire a lease while the admission is pending; it chains behind the cascade
+  // lock and proves the cascade deferred instead of finalizing the task.
+  const agent = f.agents.get(child)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0, 'the cascade must defer to the pending admission, not cancel it')
+
+  // An explicit cancel while the admission is still pending must not confirm an
+  // idle snapshot, mark cancelled, retire resources, or schedule replacements.
+  await assert.rejects(f.tasks.cancel(f.root, created.id), /prompt admission is still pending/)
+  let persisted = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+  assert.equal(persisted.status, 'starting', 'the task must stay live, not terminal')
+  assert.equal(persisted.sessionId, child, 'the child must stay tracked')
+  assert.ok(persisted.resourceLease, 'the lease must not be reclaimed')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 0, 'no cancellation may be issued while admission is pending')
+
+  // The admission continuation still owns terminalization once the prompt settles.
+  f.services.sessionController.cancel = request => {
+    f.calls.push(['cancel', request])
+    if (request.sessionId === child) throw new Error('cancellation rejected')
+    return { accepted: true }
+  }
+  releasePrompt()
+
+  const settle = Date.now() + 2000
+  while (Date.now() < settle) {
+    persisted = JSON.parse(await readFile(file, 'utf8')).tasks[0]
+    if (persisted.error) break
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.match(persisted.error, /cancellation rejected/)
+  assert.equal(persisted.status, 'starting')
+  assert.equal(persisted.sessionId, child)
+  assert.ok(persisted.resourceLease, 'the lease must not be reclaimed')
+  assert.equal(f.calls.filter(call => call[0] === 'cancel').length, 1)
+  assert.equal((await f.tasks.taskSwitchLock('root')).locked, true)
+})
+
+test('a malformed worker record settles the abort cascade without an unhandled rejection', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await mkdir(join(f.cwd, '.pstack', 'task-sessions'), { recursive: true })
+  await writeFile(join(f.cwd, '.pstack', 'task-sessions', 'bad.json'),
+    JSON.stringify({ sessionId: 'mismatch', writeScopes: 'not-an-array' }))
+  const bad = { id: 'bad', header: { cwd: f.cwd } }
+
+  const warnings = []
+  f.ctx.logger = { warn: text => warnings.push(text) }
+  const unhandled = []
+  const onUnhandled = error => unhandled.push(error)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  f.ctx.hooks.get('session/event')(bad, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  assert.equal(unhandled.length, 0)
+  assert.ok(warnings.some(text => /Invalid worker session record/.test(text)))
 })
 
 test('taskConcurrency defaults and clamps without a global taskMode', () => {
@@ -1284,6 +1907,46 @@ test('failed attempts are explicitly linked and only successful replacement clea
   assert.deepEqual(await f.make().closeoutIssues(f.root.session, 'scope'), [])
 })
 
+test('batch aggregate counts only unrecovered failures: a verified retry clears the count and an unrecovered failure stays blocked', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const stop = (task, verdict) => {
+    f.states.get(task.sessionId).running = false
+    finishChild(f, task, verdict)
+  }
+
+  // failed attempt -> retry -> verified completed retry
+  const a = await f.tasks.create(f.root, taskArgs)
+  stop(a, 'NOT_VERIFIED')
+  await f.tasks.batch(f.root, { action: 'status' }) // finalize a to failed
+  const b = await f.tasks.retry(f.root, a.id)
+  stop(b, 'NOT_VERIFIED')
+  await f.tasks.batch(f.root, { action: 'status' }) // finalize b to failed
+  const c = await f.tasks.retry(f.root, b.id)
+  stop(c, 'VERIFIED')
+
+  const status = await f.tasks.batch(f.root, { action: 'status' })
+  assert.equal(status.counts.total, 3)
+  assert.equal(status.counts.completed, 1)
+  assert.equal(status.counts.failed, 0, 'recovered failures must not count')
+  assert.equal(status.counts.cancelled, 0)
+  assert.equal(status.counts.unfinished, 0)
+  assert.equal(status.status, 'ready')
+  // Failed attempt rows remain visible for review even though recovered.
+  assert.deepEqual(status.tasks.map(task => task.status), ['failed', 'failed', 'completed'])
+
+  const closed = await f.tasks.batch(f.root, { action: 'close' })
+  assert.equal(closed.status, 'ready')
+  assert.equal(closed.counts.failed, 0)
+
+  // A fresh batch with an unrecovered failure remains blocked.
+  const d = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['other'] })
+  stop(d, 'NOT_VERIFIED')
+  const blocked = await f.tasks.batch(f.root, { action: 'status' })
+  assert.equal(blocked.counts.failed, 1)
+  assert.equal(blocked.status, 'blocked')
+})
+
 test('module bounds, output pagination and a shared parent panel are independent of agent counts', async t => {
   const f = await fixture(t, { concurrency: 3 })
   await f.tasks.setEnabled('root', true)
@@ -1588,4 +2251,401 @@ test('restart marks disconnected waiters without assigning their units or counti
   await a.release(lease)
   const final = await f.make().audit(f.root, {})
   assert.deepEqual(final.requests.map(r => r.state), ['released', 'interrupted', 'timeout'])
+})
+
+test('same-file tasks run concurrently when both mark the exact file preemptive', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const args = { title: 'Edit shared', prompt: 'Touch the shared file.', writeScopes: ['lib/shared.js'], preemptiveFiles: ['lib/shared.js'] }
+  const a = await f.tasks.create(f.root, args)
+  const b = await f.tasks.create(f.root, args)
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'running')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 2)
+  assert.deepEqual(a.resourcePools, [{ name: 'file:lib/shared.js', candidates: ['file:lib/shared.js'] }])
+  assert.deepEqual(a.preemptiveFiles, ['lib/shared.js'])
+  assert.deepEqual(b.resourcePools, [{ name: 'file:lib/shared.js', candidates: ['file:lib/shared.js'] }])
+})
+
+test('shared exact files serialize when not both preemptive', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  // Same exact file, neither marked preemptive: serialized.
+  const a = await f.tasks.create(f.root, { title: 'A', prompt: 'x', writeScopes: ['lib/shared.js'] })
+  const b = await f.tasks.create(f.root, { title: 'B', prompt: 'x', writeScopes: ['lib/shared.js'] })
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'queued')
+
+  // One side marks the exact file preemptive, the other does not: serialized.
+  const c = await f.tasks.create(f.root, { title: 'C', prompt: 'x', writeScopes: ['lib/shared.js'], preemptiveFiles: ['lib/shared.js'] })
+  assert.equal(c.status, 'queued')
+})
+
+test('directory scope overlaps an exact preemptive file and stays serialized', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  // Directory scope against a preemptive exact file: directory/prefix overlap stays serialized.
+  const d = await f.tasks.create(f.root, { title: 'D', prompt: 'x', writeScopes: ['lib'] })
+  const e = await f.tasks.create(f.root, { title: 'E', prompt: 'x', writeScopes: ['lib/a.js'], preemptiveFiles: ['lib/a.js'] })
+  assert.equal(d.status, 'running')
+  assert.equal(e.status, 'queued')
+})
+
+test('preemptive files become implicit file pools and reach the worker prompt and record', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, { title: 'Edit shared', prompt: 'Touch lib/a.js.', writeScopes: ['lib/a.js'],
+    preemptiveFiles: ['lib/a.js'], resourcePools: [{ name: 'deploy', candidates: ['env:staging'] }] })
+  assert.equal(task.status, 'running')
+  assert.deepEqual(task.resourcePools, [
+    { name: 'file:lib/a.js', candidates: ['file:lib/a.js'] },
+    { name: 'deploy', candidates: ['env:staging'] },
+  ])
+  assert.deepEqual(task.preemptiveFiles, ['lib/a.js'])
+  const prompt = f.calls.find(call => call[0] === 'prompt')[1]
+  assert.match(prompt.content[0].text, /Preemptive files: \["lib\/a\.js"\]/)
+  assert.match(prompt.content[0].text, /file:lib\/a\.js/)
+  // The worker prompt must carry the same release-before-acquire and full-set
+  // guidance the write denial enforces: release any held lease first, then
+  // acquire every matching file:<path> pool together in one acquire.
+  assert.match(prompt.content[0].text, /release it first, then acquire the required set together/)
+  assert.match(prompt.content[0].text, /pools naming ALL matching file:<path> pools together/)
+  const marker = JSON.parse(await readFile(join(f.cwd, '.pstack/task-sessions', task.sessionId + '.json'), 'utf8'))
+  assert.deepEqual(marker.preemptiveFiles, ['lib/a.js'])
+  assert.equal(marker.resourcePools[0].name, 'file:lib/a.js')
+})
+
+test('preemptive file writes require the file lease, then succeed with it', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, { title: 'Edit', prompt: 'x', writeScopes: ['lib/a.js'], preemptiveFiles: ['lib/a.js'] })
+  const child = f.agents.get(task.sessionId).session
+  const denied = f.tasks.writeDenial(child, f.cwd, { file_path: 'lib/a.js' })
+  assert.match(denied, /file:lib\/a\.js/)
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: 'other.js' }), /模块范围/)
+  const agent = f.agents.get(task.sessionId)
+  const lease = await f.definitions.get('pstack_resource').definition.execute({ action: 'acquire', pools: ['file:lib/a.js'], timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.deepEqual(lease.resources.map(item => item.name), ['file:lib/a.js'])
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { file_path: 'lib/a.js' }), undefined)
+})
+
+test('missing preemptive paths gate descendant writes until the file lease is held', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  // A nonexistent `missing` path is allowed as a preemptive file, but if it
+  // becomes a directory any write beneath it must still require the lease.
+  const args = { title: 'Edit missing subtree', prompt: 'x', writeScopes: ['missing'], preemptiveFiles: ['missing'] }
+  const a = await f.tasks.create(f.root, args)
+  const b = await f.tasks.create(f.root, args)
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'running')
+  const childA = f.agents.get(a.sessionId).session
+  const childB = f.agents.get(b.sessionId).session
+  assert.match(f.tasks.writeDenial(childA, f.cwd, { file_path: 'missing/sub.txt' }), /file:missing/)
+  assert.match(f.tasks.writeDenial(childB, f.cwd, { file_path: 'missing/other.txt' }), /file:missing/)
+  // Holding the file:missing lease unblocks that task's own descendant writes.
+  const lease = await f.definitions.get('pstack_resource').definition.execute(
+    { action: 'acquire', pools: ['file:missing'], timeoutSeconds: 2 }, { agent: f.agents.get(a.sessionId) })
+  assert.equal(lease.status, 'acquired')
+  assert.equal(f.tasks.writeDenial(childA, f.cwd, { file_path: 'missing/sub.txt' }), undefined)
+  assert.ok(f.tasks.writeDenial(childB, f.cwd, { file_path: 'missing/other.txt' }))
+})
+
+test('nested preemptive files each require their own lease before a descendant write', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  // Both `missing` and `missing/sub.txt` are preemptive files, so a write to the
+  // descendant matches both and must hold every applicable lease, not just one.
+  const task = await f.tasks.create(f.root, { title: 'Edit nested subtree', prompt: 'x',
+    writeScopes: ['missing', 'missing/sub.txt'], preemptiveFiles: ['missing', 'missing/sub.txt'] })
+  assert.equal(task.status, 'running')
+  const child = f.agents.get(task.sessionId).session
+  const agent = f.agents.get(task.sessionId)
+  const run = value => f.definitions.get('pstack_resource').definition.execute(value, { agent })
+  // No lease: denied, naming both missing pools.
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), /file:missing\/sub\.txt/)
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), /file:missing/)
+  // Holding only the parent lease still denies the nested file.
+  const parent = await run({ action: 'acquire', pools: ['file:missing'], timeoutSeconds: 2 })
+  assert.equal(parent.status, 'acquired')
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), /file:missing\/sub\.txt/)
+  await run({ action: 'release', leaseId: parent.leaseId })
+  // Holding only the nested lease still denies for the parent guard.
+  const nested = await run({ action: 'acquire', pools: ['file:missing/sub.txt'], timeoutSeconds: 2 })
+  assert.equal(nested.status, 'acquired')
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), /file:missing/)
+  await run({ action: 'release', leaseId: nested.leaseId })
+  // Acquiring both at once permits the descendant write.
+  const both = await run({ action: 'acquire', pools: ['file:missing', 'file:missing/sub.txt'], timeoutSeconds: 2 })
+  assert.equal(both.status, 'acquired')
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), undefined)
+})
+
+test('partial preemptive lease denial explains release-then-acquire-all and the full set still succeeds', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const task = await f.tasks.create(f.root, { title: 'Edit nested subtree', prompt: 'x',
+    writeScopes: ['missing', 'missing/sub.txt'], preemptiveFiles: ['missing', 'missing/sub.txt'] })
+  assert.equal(task.status, 'running')
+  const child = f.agents.get(task.sessionId).session
+  const agent = f.agents.get(task.sessionId)
+  const run = value => f.definitions.get('pstack_resource').definition.execute(value, { agent })
+  // Holding only the parent lease leaves the nested pool missing. The denial must
+  // not recommend acquiring just the missing pool while a lease is held; it must
+  // name the full required set and require releasing the current lease first.
+  const parent = await run({ action: 'acquire', pools: ['file:missing'], timeoutSeconds: 2 })
+  assert.equal(parent.status, 'acquired')
+  const denied = f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' })
+  // The unconditional trailing "写入后立即 release" must not satisfy the
+  // regression: pin the release-first guidance phrase and prove it precedes the
+  // acquire instruction, so removing releaseFirst guidance fails these asserts.
+  const releaseFirst = denied.indexOf('请先调用 pstack_resource release 释放当前租约，再')
+  const acquire = denied.indexOf('action=acquire')
+  assert.ok(releaseFirst !== -1, 'denial must carry the release-first guidance')
+  assert.ok(acquire !== -1, 'denial must carry the acquire guidance')
+  assert.ok(releaseFirst < acquire, 'denial must order RELEASE before ACQUIRE')
+  // The acquire instruction must name the complete required set together, both
+  // in prose and in the exact pools argument, not just the missing pool.
+  assert.match(denied, /全部所需池 file:missing、file:missing\/sub\.txt/)
+  assert.match(denied, /pools=\["file:missing","file:missing\/sub\.txt"\]/)
+  // Documented success path: release the current lease, then acquire the full set together.
+  await run({ action: 'release', leaseId: parent.leaseId })
+  const both = await run({ action: 'acquire', pools: ['file:missing', 'file:missing/sub.txt'], timeoutSeconds: 2 })
+  assert.equal(both.status, 'acquired')
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { file_path: 'missing/sub.txt' }), undefined)
+})
+
+test('two tasks on one preemptive file queue for the lease and hand off', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const args = { title: 'Edit shared', prompt: 'x', writeScopes: ['lib/a.js'], preemptiveFiles: ['lib/a.js'] }
+  const a = await f.tasks.create(f.root, args)
+  const b = await f.tasks.create(f.root, args)
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'running')
+  const run = (agent, value) => f.definitions.get('pstack_resource').definition.execute(value, { agent })
+  const one = await run(f.agents.get(a.sessionId), { action: 'acquire', pools: ['file:lib/a.js'], timeoutSeconds: 2 })
+  assert.equal(one.status, 'acquired')
+  // A single file unit is held, so the second task cannot acquire yet.
+  assert.equal((await run(f.agents.get(b.sessionId), { action: 'acquire', pools: ['file:lib/a.js'], timeoutSeconds: 0 })).status, 'busy')
+  // Queue the second request, then release the first; the lease hands off.
+  const waiting = run(f.agents.get(b.sessionId), { action: 'acquire', pools: ['file:lib/a.js'], timeoutSeconds: 2 })
+  await run(f.agents.get(a.sessionId), { action: 'release', leaseId: one.leaseId })
+  const two = await waiting
+  assert.equal(two.status, 'acquired')
+  assert.equal(two.resources[0].id, 'file:lib/a.js')
+  assert.notEqual(two.leaseId, one.leaseId)
+  await run(f.agents.get(b.sessionId), { action: 'release', leaseId: two.leaseId })
+})
+
+test('rapid intake groups tasks into one batch across coordinator turns', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  assert.equal(a.status, 'running')
+  assert.equal(a.batchId, 'batch-1')
+  const turn2 = f.make()
+  const b = await turn2.create(f.root, { ...taskArgs, writeScopes: ['other'] })
+  assert.equal(b.status, 'running')
+  assert.equal(b.batchId, 'batch-1')
+  const status = await turn2.batch(f.root, { action: 'status' })
+  assert.equal(status.batchId, 'batch-1')
+  assert.equal(status.status, 'open')
+  assert.equal(status.counts.total, 2)
+  assert.equal(status.counts.unfinished, 2)
+  assert.deepEqual(status.tasks.map(task => task.id).sort(), ['task-1', 'task-2'])
+})
+
+test('batch aggregate reports per-preemptive-file task ids and completion state', async t => {
+  const f = await fixture(t, { concurrency: 2 })
+  await f.tasks.setEnabled('root', true)
+  const args = { title: 'Edit shared', prompt: 'x', writeScopes: ['lib/a.js'], preemptiveFiles: ['lib/a.js'] }
+  const a = await f.tasks.create(f.root, args)
+  const b = await f.tasks.create(f.root, args)
+  const status = await f.tasks.batch(f.root, { action: 'status' })
+  assert.equal(status.batchId, 'batch-1')
+  assert.equal(status.counts.total, 2)
+  assert.deepEqual(status.files, [{ path: 'lib/a.js', tasks: [{ id: a.id, status: 'running' }, { id: b.id, status: 'running' }] }])
+  assert.match(status.reviewScope, /batch-1/)
+  assert.match(status.reviewScope, /lib\/a\.js/)
+})
+
+test('batch close refuses while a task is unfinished and lists pending ids', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  assert.equal(a.status, 'running')
+  await assert.rejects(f.tasks.batch(f.root, { action: 'close' }), /still running.*task-1/)
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.equal(data.activeBatchId, 'batch-1')
+})
+
+test('batch close clears the active batch and the next create opens a new one', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+  const closed = await f.tasks.batch(f.root, { action: 'close' })
+  assert.equal(closed.batchId, 'batch-1')
+  assert.equal(closed.status, 'ready')
+  assert.equal(closed.counts.total, 1)
+  assert.equal(closed.counts.completed, 1)
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack/workspace-tasks/root.json'), 'utf8'))
+  assert.equal(data.activeBatchId, null)
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['other'] })
+  assert.equal(b.batchId, 'batch-2')
+  assert.equal(b.status, 'running')
+})
+
+test('batch close surfaces failed tasks as blocked without hiding them', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a, 'NOT_VERIFIED', 'BLOCKED')
+  const closed = await f.tasks.batch(f.root, { action: 'close' })
+  assert.equal(closed.status, 'blocked')
+  assert.equal(closed.counts.failed, 1)
+  assert.equal(closed.tasks[0].status, 'failed')
+  assert.match(closed.reviewScope, /task-1/)
+})
+
+test('batch tool is coordinator-only and rejects worker agents', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  const definition = f.definitions.get('pstack_task_batch').definition
+  await assert.rejects(definition.execute({ action: 'status' }, { agent: f.agents.get(a.sessionId) }), /Task tools require/)
+  const status = await definition.execute({ action: 'status' }, { agent: f.root })
+  assert.equal(status.batchId, 'batch-1')
+})
+
+test('preemptiveFiles validation rejects non-exact, escaping and secret paths', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib'], preemptiveFiles: ['lib/a.js'] }), /exact writeScopes entries/)
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib/a.js'], preemptiveFiles: ['../lib/a.js'] }), /relative paths/)
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib/a.js'], preemptiveFiles: ['.git/config'] }), /module path/)
+})
+
+test('an existing directory cannot be a preemptiveFile and contained files keep directory-scope semantics', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  await mkdir(join(f.cwd, 'lib'))
+  // A directory scope is not an exact file: reject it as preemptive.
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib'], preemptiveFiles: ['lib'] }),
+    /exact files, not directories/)
+  // An explicit trailing slash is always a non-file spelling, even for a file.
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib/a.js'], preemptiveFiles: ['lib/a.js/'] }),
+    /trailing slash/)
+  // The directory scope alone remains a normal scope: a contained file edit is
+  // allowed without any file lease, and no directory lease can be smuggled in.
+  const scoped = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['lib'] })
+  assert.deepEqual(scoped.preemptiveFiles, [])
+  const child = f.agents.get(scoped.sessionId).session
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { path: 'lib/a.js' }), undefined)
+})
+
+test('decomposed filenames normalize to NFC so an NFC file lease satisfies writeDenial', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const decomposed = 'cafe\u0301.js'
+  const nfc = decomposed.normalize('NFC')
+  const task = await f.tasks.create(f.root, { title: 'Unicode file', prompt: 'x',
+    writeScopes: [decomposed], preemptiveFiles: [decomposed] })
+  assert.equal(task.status, 'running')
+  assert.deepEqual(task.preemptiveFiles, [nfc])
+  assert.deepEqual(task.resourcePools[0], { name: `file:${nfc}`, candidates: [`file:${nfc}`] })
+  const child = f.agents.get(task.sessionId).session
+  // The decomposed spelling still requires the lease and matches once acquired.
+  assert.match(f.tasks.writeDenial(child, f.cwd, { file_path: decomposed }), /file:/)
+  const agent = f.agents.get(task.sessionId)
+  const lease = await f.definitions.get('pstack_resource').definition.execute(
+    { action: 'acquire', pools: [`file:${nfc}`], timeoutSeconds: 2 }, { agent })
+  assert.equal(lease.status, 'acquired')
+  assert.equal(f.tasks.writeDenial(child, f.cwd, { file_path: decomposed }), undefined)
+})
+
+test('a failed batch close retains the active batch in cache and on a repaired reload', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, taskArgs)
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+  await f.tasks.list(f.root)  // finalize and persist the completed child
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const original = await readFile(path, 'utf8')
+  await rm(path)
+  await mkdir(path)
+  await assert.rejects(f.tasks.batch(f.root, { action: 'close' }))
+  // The cached activeBatchId survives the failed close (not cleared in memory).
+  assert.equal((await f.tasks.batch(f.root, { action: 'status' })).batchId, 'batch-1')
+  // After repairing the store, a fresh load still sees the same active batch.
+  await rm(path, { recursive: true })
+  await writeFile(path, original)
+  assert.equal((await f.make().batch(f.root, { action: 'status' })).batchId, 'batch-1')
+})
+
+test('preemptiveFiles rejects leading/trailing whitespace but a normal file still works', async t => {
+  const f = await fixture(t, { concurrency: 3 })
+  await f.tasks.setEnabled('root', true)
+  // resourcePools() trims identifiers, so a trailing-space file:<path> lease no
+  // longer equals the untrimmed name writeDenial() compares. Reject it up front.
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['report.txt '], preemptiveFiles: ['report.txt '] }),
+    /leading or trailing whitespace/)
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: [' report.txt'], preemptiveFiles: [' report.txt'] }),
+    /leading or trailing whitespace/)
+  // Whitespace can also appear only after normalization: `report.txt /.` passes
+  // a raw trim but collapses to a trailing-space file name.
+  await assert.rejects(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['report.txt /.'], preemptiveFiles: ['report.txt /.'] }),
+    /leading or trailing whitespace/)
+  // Internal spaces remain valid and the implicit file pool stays exact.
+  const spaced = await f.tasks.create(f.root, { title: 'Edit spaced file', prompt: 'x',
+    writeScopes: ['my report.txt'], preemptiveFiles: ['my report.txt'] })
+  assert.equal(spaced.status, 'running')
+  assert.deepEqual(spaced.preemptiveFiles, ['my report.txt'])
+  assert.deepEqual(spaced.resourcePools, [{ name: 'file:my report.txt', candidates: ['file:my report.txt'] }])
+  // A plain file still works end to end.
+  const plain = await f.tasks.create(f.root, { title: 'Edit plain file', prompt: 'x',
+    writeScopes: ['report.txt'], preemptiveFiles: ['report.txt'] })
+  assert.equal(plain.status, 'running')
+  assert.deepEqual(plain.preemptiveFiles, ['report.txt'])
+  assert.deepEqual(plain.resourcePools, [{ name: 'file:report.txt', candidates: ['file:report.txt'] }])
+})
+
+test('cold batch status observes without dispatching queued work and a later operation resumes', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-a'] })
+  const b = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['module-b'] })
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'queued')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1)
+
+  // Persist a tree whose only unfinished task is a queued shared task with no
+  // live peer. A free scheduler slot means any unintended dispatch is visible.
+  const file = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = JSON.parse(await readFile(file, 'utf8'))
+  data.tasks.find(task => task.id === a.id).status = 'completed'
+  await writeFile(file, JSON.stringify(data, null, 2) + '\n')
+
+  // A second service instance cold-loads the tree to report batch status.
+  const cold = f.make()
+  const status = await cold.batch(f.root, { action: 'status' })
+  assert.equal(status.batchId, 'batch-1')
+  assert.equal(status.counts.total, 2)
+  assert.equal(status.counts.completed, 1)
+  assert.equal(status.counts.unfinished, 1)
+
+  // The cold load must not schedule the queued worker, directly or via wake.
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).tasks.find(task => task.id === b.id).status, 'queued')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 1)
+
+  // A subsequent normal operation still progresses the queued task.
+  const listed = await cold.list(f.root)
+  assert.equal(listed.find(task => task.id === b.id).status, 'running')
+  assert.equal(f.calls.filter(call => call[0] === 'create').length, 2)
 })

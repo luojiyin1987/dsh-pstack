@@ -78,6 +78,8 @@ then verify both modules together and report any unresolved issues.
 
 Workers with overlapping or unspecified write scopes run in sequence. The coordinator can schedule [exclusive resources](docs/GUIDE.md#exclusive-resources) such as databases, license seats or devices for just the steps that need them. The panel shows occupancy, queue length, peak usage and utilization. Scheduling applies within one coordinator's task tree. External processes and arbitrary shell commands can bypass it.
 
+Task intake is non-blocking: submit several requests in a row and each spawns its own session without waiting. Tasks that edit the exact same file mark it in `preemptiveFiles` so the edit step alone is serialized by a file lease. Use `pstack_task_batch` to read the aggregate and close the batch; the normal `pstack_verify` remains the CR.
+
 ## Documentation and development
 
 - [User guide](docs/GUIDE.md) covers settings, collaboration and delivery. Missing or stale required review evidence yields `NOT_VERIFIED`.
