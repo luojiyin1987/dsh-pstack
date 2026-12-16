@@ -64,7 +64,7 @@ github:zzalancelot/dsh-pstack#main
 
 项目技能也会自动出现为快捷按钮。工作区 `.dsh/skills`（优先级较低的 `.agents/skills`）下可被用户调用的技能——无论是 `<name>/SKILL.md` 打包形式还是扁平的 `<name>.md` 文件——都会依据 frontmatter 里的 `name`、`description` 以及第一个 `#` 标题生成一个按钮。点击技能按钮会向输入框写入 `/<name>` 并提交，通过 DSH 命令路径调用该技能，而不是走宿主执行路由。
 
-你也可以在输入框用 `/pill` 直接创建 pill。`/pill <label> <command>` 把第一个空白分隔的词当作标签、其余内容当作 shell 命令；`/pill <label> -- <command>` 允许标签包含空格；`/pill <label> :: <prompt>` 保存一条 prompt 动作。新 pill 默认一键执行（`confirm` 为 `false`），之后可编辑 JSON 调整。命令会更新已存在的 `pstack.actions.json`；若只有 `.pstack/actions.json` 则更新它；两者都没有时新建根目录的 `pstack.actions.json`。
+你也可以在输入框用 `/pill` 技能创建 pill：`/pill <label> <预期的用法或作用>`。该技能会检查当前工作区并保存可复用动作，优先选择不消耗模型 Token 的本地命令；只有没有安全命令能完成目标时才使用 prompt。动作保存到已存在的 `pstack.actions.json`；若只有 `.pstack/actions.json` 则更新它；两者都没有时新建根目录的 `pstack.actions.json`。新 pill 默认一键执行（`confirm` 为 `false`），之后可编辑 JSON 调整。
 
 ## 跨模块协作
 

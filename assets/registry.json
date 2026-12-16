@@ -1,7 +1,7 @@
 {
   "version": 2,
   "generatedBy": "scripts/build-registry.mjs",
-  "count": 61,
+  "count": 62,
   "entries": [
     {
       "name": "pstack",
@@ -198,6 +198,15 @@
       "group": "skill",
       "body": "skills/no-prose/SKILL.md",
       "resourceBase": "skills/no-prose/",
+      "modelInvocable": false,
+      "userInvocable": true
+    },
+    {
+      "name": "pill",
+      "description": "Create a reusable workspace pill from a label and intended usage/effect. Prefer a local command that needs no model tokens; use a prompt only when no safe local command exists.",
+      "group": "skill",
+      "body": "skills/pill/SKILL.md",
+      "resourceBase": "skills/pill/",
       "modelInvocable": false,
       "userInvocable": true
     },

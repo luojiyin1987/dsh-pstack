@@ -11,7 +11,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { registerExitCommand } from './lib/exit-mode.mjs'
-import { registerPillCommand } from './lib/pill-command.mjs'
+import { registerPillTool } from './lib/pill-tool.mjs'
 import {
   DEFAULTS, DETECTED, LOCAL_CLIS, ROLES, POOLS, LEGACY_ROLES, LEGACY_POOLS,
   MODE_SKILL, MODE_OFF_SKILL, normalizeConfig, renderSettings,
@@ -35,6 +35,7 @@ const PROVIDER_NAME = 'pstack'
  * 400/500) win a name collision, so a workspace copy can override this one.
  */
 const BUNDLED_RANK = 600
+const PILL_SKILL = 'pill'
 
 const ASSETS_DIR = fileURLToPath(new URL('./assets/', import.meta.url))
 const REGISTRY_FILE = new URL('./assets/registry.json', import.meta.url)
@@ -170,7 +171,10 @@ function buildCandidates(entries, settings, nativeExit) {
       invocation: {
         // Native exit owns its palette entry; skill-only hosts keep a fallback.
         modelInvocable: isMode ? settings.autoInvoke : entry.modelInvocable === true,
-        userInvocable: isMode || (entry.name === MODE_OFF_SKILL && !nativeExit),
+        // Only the mode control, its exit fallback, and the pill generator are
+        // exposed as human slash commands. The remaining bundled skills are
+        // playbooks selected by the mode agent.
+        userInvocable: isMode || (entry.name === PILL_SKILL) || (entry.name === MODE_OFF_SKILL && !nativeExit),
       },
       provider: PROVIDER_NAME,
       source: 'bundled',
@@ -246,7 +250,7 @@ export function apply(ctx, config) {
   registerDelegation(ctx, runtime)
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   const nativeExit = registerExitCommand(ctx, settings)
-  registerPillCommand(ctx)
+  registerPillTool(ctx)
   ctx.skills.registerProvider(() => createProvider(ctx, settings, nativeExit, collaboration, runtime))
   registerConfigRoute(ctx, settings, collaboration, runtime, tasks)
 }

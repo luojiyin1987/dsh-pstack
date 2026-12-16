@@ -64,7 +64,7 @@ The file may contain up to 8 actions. Supported fields are `id`, `label`, `comma
 
 Project skills appear as pills automatically. A user-invocable skill under the workspace's `.dsh/skills` (or, at lower priority, `.agents/skills`) — either a `<name>/SKILL.md` bundle or a flat `<name>.md` file — surfaces with its frontmatter `name` and `description` and its first `#` heading as the label. Clicking a skill pill writes `/<name>` into the composer and submits it, so the skill runs through the normal DSH command path rather than the host route.
 
-You can also create a pill from the composer with `/pill`. `/pill <label> <command>` saves the first whitespace-separated token as the label and the rest as a shell command; `/pill <label> -- <command>` lets the label contain spaces; `/pill <label> :: <prompt>` saves a prompt action. New pills are one-click (`confirm` is `false`); edit the JSON later to change them. The command updates the existing `pstack.actions.json`, or `.pstack/actions.json` when only that file exists, or creates the root file otherwise.
+You can create a pill from the composer with the `/pill` skill: `/pill <label> <expected usage or effect>`. The skill inspects the workspace and saves a reusable action, preferring a local command that consumes no model tokens and using a prompt only when no safe command can perform the intent. It saves to the existing `pstack.actions.json`, or `.pstack/actions.json` when only that file exists, or creates the root file otherwise. New pills are one-click (`confirm` is `false`); edit the JSON later to change them.
 
 ## Work across modules
 
