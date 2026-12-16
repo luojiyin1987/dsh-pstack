@@ -244,60 +244,6 @@ window.__ModuleLoader__.load({
       return cut === -1 ? ['', route] : [route.slice(0, cut), route.slice(cut + 1)]
     }
 
-    /** Rank one model by what the host can actually report about it. */
-    function capabilityScore(row) {
-      const context = Math.min((row.contextWindow ?? 0) / 200000, 3)
-      const output = Math.min((row.maxTokens ?? 0) / 32000, 1.5)
-      const efforts = row.efforts ?? []
-      const depth = efforts.includes('max') ? 3
-        : efforts.includes('xhigh') ? 2.2
-          : efforts.includes('high') ? 1.4
-            : efforts.length > 1 ? 0.6 : 0
-      return context + output + depth
-    }
-
-    /**
-     * A division of labour from measured capability, not from model names.
-     *
-     * The host reports context window, per-request output cap and the reasoning
-     * tiers an adapter accepts; it does not report price. So "cheap" here means
-     * "least capable that can still finish", which is a proxy.
-     */
-    function planFromCapability(rows, clis) {
-      const usable = rows.filter((row) => row.error === undefined && row.route !== undefined)
-      if (usable.length === 0) return null
-      // Adapters report the same window and output cap for a whole family, so the
-      // score ties constantly; inside a tie the name is the only remaining signal
-      // for which sibling is the stronger one, and the route keeps it stable.
-      const tieBreak = (row) => (/pro|max|opus|sol|ultra|thinking/i.test(row.route) ? 1 : 0)
-      const ranked = [...usable].sort((a, b) =>
-        capabilityScore(b) - capabilityScore(a) || tieBreak(b) - tieBreak(a) || a.route.localeCompare(b.route))
-      const strongest = ranked[0]
-      const richest = ranked.filter((row) => row.contextWindow >= (strongest.contextWindow ?? 0) * 0.5)
-      const cheapest = (richest.length > 0 ? richest : ranked)[Math.max((richest.length || ranked.length) - 1, 0)]
-      const otherVendor = ranked.find((row) => row.provider !== strongest.provider) ?? ranked[Math.min(1, ranked.length - 1)]
-      const third = ranked.find((row) => row.provider !== strongest.provider && row.provider !== otherVendor.provider) ?? otherVendor
-      const cli = clis[0] === undefined ? '' : `cli:${clis[0].id}`
-      const topTwo = [strongest.route, otherVendor.route]
-        .filter((route, index, all) => all.indexOf(route) === index)
-        .join(',')
-      return {
-        models: {
-          'feature-refactoring': strongest.route,
-          'bug-fix': third.route,
-          'perf-issue': strongest.route,
-          hillclimb: cheapest.route,
-          'judgment-and-prose': otherVendor.route,
-        },
-        pools: {
-          strong: topTwo,
-          // adversarial reviewers get the local CLI when one is installed
-          medium: cli === '' ? third.route : cli,
-          weak: cheapest.route,
-        },
-      }
-    }
-
     const MODEL_NAME_CSS = `
       @keyframes pstack-model-name-scroll {
         0%, 15% { transform: translateX(0); }
@@ -778,20 +724,26 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             style: { ...S.ghost, height: 32, padding: '0 12px', fontSize: 13, textTransform: 'none', letterSpacing: 0 },
-            title: '按模型名推断一次分工，填进表单但不保存',
+            title: '由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存',
             disabled: suggesting,
             onClick: async () => {
               setSuggesting(true)
               try {
-                const response = await fetch(`${BASE}/models`, { credentials: 'same-origin', signal: AbortSignal.timeout(15000) })
-                const data = await response.json()
-                const plan = planFromCapability(data.models ?? [], visibleClis)
-                if (plan === null) return
-                setDraft({
-                  ...draft,
-                  models: { ...draft.models, ...plan.models },
-                  pools: { ...draft.pools, ...plan.pools },
-                })
+                const response = await fetch(`${BASE}/recommend`, { method: 'POST', credentials: 'same-origin',
+                  signal: AbortSignal.timeout(120000) })
+                const data = await response.json().catch(() => null)
+                if (!response.ok || data?.ok !== true || !data.recommendation) {
+                  throw new Error(data?.reason ?? `HTTP ${response.status}`)
+                }
+                const plan = data.recommendation
+                setDraft(previous => ({
+                  ...previous,
+                  models: { ...previous.models, ...(plan.models ?? {}) },
+                  efforts: { ...previous.efforts, ...(plan.efforts ?? {}) },
+                  pools: { ...previous.pools, ...(plan.pools ?? {}) },
+                  ...(typeof plan.verificationCli === 'string' ? { verificationCli: plan.verificationCli } : {}),
+                }))
+                setSave('idle')
               } catch (error) {
                 setSave(`error:评估失败 ${String(error?.message ?? error)}`)
               } finally {
@@ -939,7 +891,7 @@ window.__ModuleLoader__.load({
           healthResult || healthError ? h('span', { role: 'status', style: { fontSize: 13, overflowWrap: 'anywhere',
             color: healthResult?.available ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, healthError || healthResult.message) : null),
 
-          h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康检查会消耗少量模型 Token。'),
+          h('span', { style: { ...S.muted, flexBasis: '100%', order: 3 } }, '健康度检查和推荐会消耗少量模型 Token。'),
           save === 'saved' && !dirty
             ? h('div', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 12 } }, '已保存')
             : null,
@@ -991,7 +943,7 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function useHostMode(props, typed) {
+    function useHostMode(props, typed, busy) {
       // Poll after dispatch too: the input snapshot can clear before the command
       // finishes, and command completion need not change any slot props.
       const [hostAnswer, setHostAnswer] = React.useState({ session: props.sessionId, mode: readHostMode(props),
@@ -1009,7 +961,10 @@ window.__ModuleLoader__.load({
         let timer
         const session = props.sessionId ?? ''
         if (!session) return
+        updates.busy = busy
+        let delay = 1000
         const poll = () => {
+          updates.wake = null
           const revision = updates.revision
           const issued = ++updates.pollIssued
           return fetch(`${BASE}/mode?session=${encodeURIComponent(session)}`, { credentials: 'same-origin', signal: AbortSignal.timeout(4000) })
@@ -1030,6 +985,7 @@ window.__ModuleLoader__.load({
             HOST_MODE.taskSwitchLockedReason = typeof data?.taskSwitchLockedReason === 'string' ? data.taskSwitchLockedReason : ''
             // A poll started before a successful save must not undo that save.
             if (revision === updates.revision) HOST_MODE.taskMode = data?.taskMode === true
+            delay = updates.busy || HOST_MODE.taskSwitchLocked || HOST_MODE.execution?.participants?.length ? 1000 : 15000
             setHostAnswer(previous => ({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution,
               pollGeneration: issued,
               taskModeAvailable: HOST_MODE.taskModeAvailable, taskWorker: HOST_MODE.taskWorker,
@@ -1039,7 +995,14 @@ window.__ModuleLoader__.load({
           })
           .catch(() => {})
           .finally(() => {
-            if (alive) timer = setTimeout(poll, 1000)
+            if (!alive) return
+            if (updates.busy) delay = 1000
+            timer = setTimeout(poll, delay)
+            if (delay > 1000) updates.wake = () => {
+              updates.wake = null
+              clearTimeout(timer)
+              timer = setTimeout(poll, 1000)
+            }
           })
         }
         poll()
@@ -1048,6 +1011,11 @@ window.__ModuleLoader__.load({
           clearTimeout(timer)
         }
       }, [props.sessionId, typed])
+      // A status transition must not replace an in-flight switch/lock request.
+      React.useEffect(() => {
+        updates.busy = busy
+        if (busy) updates.wake?.()
+      }, [busy])
 
       return { mode: hostMode, execution: hostAnswer.session === props.sessionId ? hostAnswer.execution : null,
         hostPollGeneration: hostAnswer.session === props.sessionId ? hostAnswer.pollGeneration : 0,
@@ -1081,9 +1049,10 @@ window.__ModuleLoader__.load({
 
     function ModeMark(props) {
       const typed = readTyped(props)
-      const { mode: hostMode, execution, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
-        hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed)
       const busy = useBusy(props)
+      const [menu, setMenu] = React.useState(null)
+      const { mode: hostMode, execution, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
+        hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed, busy || menu?.session === props.sessionId)
 
       const gate = readGate()
       // Typing changes the mark immediately; polling confirms command completion.
@@ -1129,7 +1098,6 @@ window.__ModuleLoader__.load({
         document.fonts?.ready.then(measure)
         return () => { alive = false; observer.disconnect() }
       }, [modeNode])
-      const [menu, setMenu] = React.useState(null)
       const [save, setSave] = React.useState({ pending: false })
       const switchLocked = working || (taskModeAvailable !== false && (taskSwitchLocked || save.lockedError === true))
       const switchValue = save.session === props.sessionId && typeof save.visual === 'boolean' ? save.visual : taskMode
@@ -1636,6 +1604,8 @@ window.__ModuleLoader__.load({
           const body = await response.json().catch(() => null)
           if (!store.running || store.generation !== generation) return
           if (response.ok && body?.ok) {
+            const total = body.totals?.totalTokens
+            store.unchanged = Number.isFinite(total) && total === store.data?.totals?.totalTokens ? store.unchanged + 1 : 0
             store.data = { ...body, sourceSessionId: sessionId }
             store.error = ''
           } else {
@@ -1646,7 +1616,8 @@ window.__ModuleLoader__.load({
         } finally {
           if (store.running && store.generation === generation) {
             publishUsage(store)
-            store.timer = setTimeout(load, 2000)
+            const active = HOST_MODE.session === sessionId && (HOST_MODE.taskSwitchLocked || HOST_MODE.execution?.participants?.length)
+            store.timer = setTimeout(load, active || store.unchanged < 2 ? 2000 : 20000)
           }
         }
       }
@@ -1657,6 +1628,7 @@ window.__ModuleLoader__.load({
       const store = usageStoreFor(sessionId)
       if (store.running) return
       store.running = true
+      store.unchanged = 0
       store.generation += 1
       fetchUsage(store, sessionId, store.generation)
     }

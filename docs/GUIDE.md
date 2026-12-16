@@ -66,6 +66,8 @@ The settings page retains roles, pools, collaboration and CLI fields. Unsaved ed
 
 The page groups model roles, pools, collaboration and independent review. Local CLI paths are collapsed by default. Apply changes with “保存设置” (Save settings).
 
+“推荐” (Recommend) asks the current default model to compare every configured native model route and local CLI, then fills model roles, reasoning levels, pools and the verification CLI into the unsaved draft. It spends model tokens and reports an error without changing the draft when the evaluation fails.
+
 ### Health checks
 
 “健康度检查” probes the currently selected roles, extra bindings, pools and verification CLI without saving the form. It shows green “都可用” or a red list of unavailable routes/CLIs. Each unique model gets a small live test request; CLIs must successfully start with `--version`. Unselected CLIs and inherited session routes are skipped. Changing selections clears the old result. This checks neither per-session child authorization nor CLI login status.

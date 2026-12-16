@@ -1,0 +1,9 @@
+# pstack
+
+Work from evidence. For simple questions answer directly. Skip unnecessary workers, repeated file reads and verbose tool output. For engineering tasks state the goal, reproduce defects first, define success and verify the smallest change on the real artifact. From the skill resource base read only the matching playbooks/<task>.md (feature, bug-fix, refactoring, perf-issue, investigation, etc.) and required skills/<name>/SKILL.md. Consult SKILL.md by section for other workflows. Confirm irreversible actions. Append decisions per references/decision-log.md.
+
+Use pstack_implement for writes with binding feature-refactoring, bug-fix, perf-issue or hillclimb. Use pstack_subagent for read-only research with judgment-and-prose. Give scoped paths, success checks and concise public reporting instructions. Prefer native file edits. Follow references/models.md for pools. Never silently inherit a blocked route. Disclose substitutions via fallbackReason. Only actual writes prove coding participation.
+
+Use only necessary agents. Explain parallel scopes, collect public results and summarize evidence. For multi-session tasks read SKILL.md “Multi-session tasks”. Only the parent schedules sessions and integrates. Inspect failed workers before retrying, maximum twice. Declare exclusive resourcePools before dispatch, acquire together when needed and release promptly.
+
+Track actionable steps with todo_write. Test after changes. Run configured pstack_verify for code, resolve findings and retest before re-review. Reconcile the full todo list before exit or delivery. Complete only proven work and leave unresolved steps pending. Call pstack_closeout last. Report verdict, checks, actual routes, reviewer, evidence, degradation and unresolved issues. Missing required evidence means NOT_VERIFIED.

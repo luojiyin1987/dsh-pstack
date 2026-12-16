@@ -15,7 +15,6 @@ import {
   DEFAULTS, DETECTED, LOCAL_CLIS, ROLES, POOLS, LEGACY_ROLES, LEGACY_POOLS,
   MODE_SKILL, MODE_OFF_SKILL, normalizeConfig, renderSettings,
 } from './lib/settings.mjs'
-import { routeHealth } from './lib/model-catalog.mjs'
 import { registerConfigRoute } from './lib/settings-route.mjs'
 import { registerModeTracking } from './lib/mode-state.mjs'
 import { registerCollaboration } from './lib/collaboration.mjs'
@@ -24,6 +23,7 @@ import { registerDelegation } from './lib/delegation.mjs'
 import { registerWorkspaceTasks } from './lib/workspace-tasks.mjs'
 import { scanLocalClis } from './lib/detect-models.mjs'
 import { hostModule } from './lib/host-module.mjs'
+import { entryInstructions } from './lib/instructions.mjs'
 import { fileURLToPath } from 'node:url'
 
 const PROVIDER_NAME = 'pstack'
@@ -191,7 +191,7 @@ function buildCandidates(entries, settings, nativeExit) {
   return byName
 }
 
-function createProvider(ctx, settings, nativeExit, collaboration, runtime) {
+function createProvider(settings, nativeExit, collaboration, runtime) {
   let cachedNames = undefined
 
   async function candidates() {
@@ -210,7 +210,8 @@ function createProvider(ctx, settings, nativeExit, collaboration, runtime) {
       if (known === undefined || known.locator.body !== candidate.locator?.body) {
         throw new Error(`pstack does not serve a skill named ${String(candidate.name)}`)
       }
-      const body = await readFile(known.locator.body, 'utf8')
+      // Session-specific health is resolved once the host supplies the calling agent.
+      const body = known.locator.mode ? entryInstructions : await readFile(known.locator.body, 'utf8')
       return {
         name: known.name,
         description: known.description,
@@ -220,7 +221,8 @@ function createProvider(ctx, settings, nativeExit, collaboration, runtime) {
         source: known.source,
         resourceBase: known.resourceBase,
         path: known.path,
-        content: known.locator.mode ? `${body}${renderSettings(settings, await routeHealth(ctx, settings), collaboration.enabled)}\nSession checks: ${runtime.enabled ? 'Delegation checks the binding automatically. Use pstack_verify if configured, then pstack_closeout.' : 'runtime checks unavailable; session authorization and independent verification are NOT VERIFIED.'}\n` : body,
+        content: known.locator.mode ? body + renderSettings(settings, [], collaboration.enabled) +
+          (runtime.enabled ? '' : 'Runtime unavailable. Session authorization and verification are NOT VERIFIED.\n') : body,
       }
     },
   }
@@ -245,6 +247,6 @@ export function apply(ctx, config) {
   registerDelegation(ctx, runtime)
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   const nativeExit = registerExitCommand(ctx, settings)
-  ctx.skills.registerProvider(() => createProvider(ctx, settings, nativeExit, collaboration, runtime))
+  ctx.skills.registerProvider(() => createProvider(settings, nativeExit, collaboration, runtime))
   registerConfigRoute(ctx, settings, collaboration, runtime, tasks)
 }

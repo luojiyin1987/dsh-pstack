@@ -159,6 +159,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         return { ok: true, json: async () => ({ ok: true, session: request.session, taskMode: host.taskMode }) }
       }
       if (String(url).includes('/usage')) {
+        host.usageReads = (host.usageReads ?? 0) + 1
         if (host.rejectUsage) return { ok: false, status: 503, json: async () => ({ ok: false, reason: 'no session query service' }) }
         return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(host.usage ?? USAGE_PAYLOAD)) }
       }
@@ -167,6 +168,11 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
         host.cliChecks = [...(host.cliChecks ?? []), request]
         const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' })
         return { ok: true, json: async () => ({ ok: true, cli }) }
+      }
+      if (String(url).endsWith('/recommend')) {
+        host.recommendCalls = [...(host.recommendCalls ?? []), { method: options?.method, credentials: options?.credentials }]
+        if (host.rejectRecommend) return { ok: false, status: 502, json: async () => ({ ok: false, reason: 'model unavailable' }) }
+        return { ok: true, status: 200, json: async () => ({ ok: true, recommendation: JSON.parse(JSON.stringify(host.recommendation ?? {})) }) }
       }
       if (String(url).endsWith('/config') && options?.method === 'POST') host.savedConfig = JSON.parse(options.body)
       if (String(url).endsWith('/health')) {
@@ -690,6 +696,33 @@ if (card !== undefined) {
   icon().props.onMouseEnter({ currentTarget: target })
   instance.unmount(); instance.advanceTime(5000)
   if (instance.timerCount() !== 0) failures.push('unmount left an avatar hover timer')
+}
+
+// Stable, idle views should not keep querying the entire session tree.
+{
+  let reads = 0, busy = false
+  const host = { modeResponse: () => {
+    reads++
+    return { ok: true, json: async () => ({ mode: 'on', execution: null }) }
+  } }
+  const ui = loadClient({ host })
+  const render = () => ui.render(ui.seats['dsh-pstack-mode-mark'], { sessionId: 'idle', useSession: select => select({ running: busy }) })
+  render()
+  await ui.settle()
+  for (let i = 0; i < 60; i++) { ui.advanceTime(1000); await ui.settle() }
+  if (reads !== 5) failures.push(`expected initial mode read plus four idle polls in 60s, got ${reads}`)
+  busy = true
+  render()
+  ui.advanceTime(1000)
+  await ui.settle()
+  if (reads !== 6) failures.push('activity did not wake the mode poll within one second')
+  ui.unmount()
+  const usage = loadClient({ host })
+  usage.render(usage.seats.usage, { sessionId: 'usage-session' })
+  await usage.settle()
+  for (let i = 0; i < 60; i++) { usage.advanceTime(1000); await usage.settle() }
+  if (host.usageReads !== 5) failures.push(`expected five usage reads in 60 stable seconds, got ${host.usageReads}`)
+  usage.unmount()
 }
 
 // Task mode belongs to the current conversation, and leaves the pstack gate alone.
@@ -1229,6 +1262,46 @@ if (card !== undefined) {
   await instance.settle()
   if (host.savedConfig?.verificationTimeoutSeconds !== 900) failures.push('review timeout edit was not saved')
 
+  instance.unmount()
+}
+
+{
+  const recommendation = {
+    models: {
+      'feature-refactoring': 'openai/gpt-5.4',
+      'bug-fix': 'openai/gpt-5.4',
+      'perf-issue': 'openai/gpt-5.4',
+      hillclimb: 'deepseek-official/deepseek-flash',
+      'judgment-and-prose': 'deepseek-official/deepseek-v4-pro',
+    },
+    efforts: {
+      'feature-refactoring': 'high', 'bug-fix': 'medium', 'perf-issue': 'high', hillclimb: '',
+      'judgment-and-prose': 'high',
+    },
+    pools: {
+      strong: 'openai/gpt-5.4@high,deepseek-official/deepseek-v4-pro@high',
+      medium: 'deepseek-official/deepseek-flash@high',
+      weak: 'deepseek-official/deepseek-flash@low',
+    },
+    verificationCli: 'codex',
+  }
+  const host = { recommendation }
+  const instance = loadClient({ host })
+  const card = instance.seats['dsh-pstack']
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node)
+    ? node.flatMap(nodes) : [node, ...node.children.flatMap(nodes)]
+  const renderCard = () => instance.render(card, { view: 'page' })
+  renderCard(); await instance.settle()
+  const button = nodes(renderCard()).find(node => node.type === 'button' && node.children.includes('推荐'))
+  if (!button || button.props.title !== '由当前默认模型综合全部已配置模型与 CLI，填写模型分工、推理等级、模型池和验证 CLI，不保存') failures.push('recommendation button did not advertise model-backed evaluation')
+  await button.props.onClick()
+  if (host.recommendCalls?.length !== 1 || host.recommendCalls[0].method !== 'POST' || host.recommendCalls[0].credentials !== 'same-origin') failures.push('recommendation did not ask the host to run model evaluation')
+  nodes(renderCard()).find(node => node.type === 'button' && node.children.includes('保存设置')).props.onClick()
+  await instance.settle()
+  if (host.savedConfig?.models?.['bug-fix'] !== 'openai/gpt-5.4' ||
+    host.savedConfig?.efforts?.['bug-fix'] !== 'medium' ||
+    host.savedConfig?.pools?.weak !== 'deepseek-official/deepseek-flash@low' ||
+    host.savedConfig?.verificationCli !== 'codex') failures.push('recommendation did not fill the complete model configuration draft')
   instance.unmount()
 }
 
