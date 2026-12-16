@@ -106,12 +106,14 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 在父会话进入 `/pstack`，打开输入框旁的状态菜单，启用“多会话任务模式”。父会话调度多个独立的 Session ID。所有会话共享一个工作目录，每个子会话可以独立运行 `/pstack`、讨论、编码和评审。只有父会话可以调度会话。无需安装 worktree 服务。
 
-1. 调用 `pstack_task_create`，传入标题、任务说明和相对路径 `writeScopes`。路径重叠或未指定范围时串行执行。原生文件工具检查模块路径，Shell 沿用宿主权限。子会话应避免暂存、提交、切换分支、回滚或推送。父会话负责整体验证和 Git 操作。多个任务都要编辑同一个文件时，在所有相关 `pstack_task_create` 中把该路径同时列入 `preemptiveFiles` 和 `writeScopes`：每个文件会变成隐式的 `file:<path>` 独占池，只有双方都标记抢占的同一文件才能并行，目录/前缀重叠或只有一方标记的同一文件仍串行；工作会话仅在编辑该文件前申请对应 `file:<path>` 池、编辑后立即释放。
+1. 调用 `pstack_task_create`，传入标题、任务说明和相对路径 `writeScopes`。路径重叠或未指定范围时串行执行。原生文件工具检查模块路径，Shell 沿用宿主权限。子会话应避免暂存、提交、切换分支、回滚或推送。父会话负责整体验证和 Git 操作。多个任务都要编辑同一个文件时，在所有相关 `pstack_task_create` 中把该路径同时列入 `preemptiveFiles` 和 `writeScopes`：每个文件会变成隐式的 `file:<path>` 独占池，只有双方都标记抢占的同一文件才能并行，目录/前缀重叠或只有一方标记的同一文件仍串行；池名超过 128 个字符时使用 `file-sha256:<摘要>`，请按工作会话提示中的路径映射申请租约。取得租约后，重新读取文件并基于最新内容修改。原生文件工具写入期间不能释放租约，等所有写入完成后再释放。
 2. 工作会话通过 `pstack_implement` 指定编码角色，通过 `pstack_subagent` 开展只读研究。并行子代理自动分栏。需要人数限制、正式汇总或人工选择时显式使用 `pstack_collaboration`。
 3. `pstack_task_status` 默认立即返回 `tasks` 列表，传入 `taskId` 可查询单项。设置 `timeoutSeconds` 可等待最多 120 秒。用 `pstack_task_output` 按 `taskId`、`offset`、`limit` 分页读取公开文本。用 `pstack_task_control` 传入 `taskId` 和 `action: "cancel"` 取消执行，保留已有修改。
 4. 失败后用 `pstack_task_control` 传入原 `taskId` 和 `action: "retry"`。保留历史，重试交付通过后解除对应阻塞。另建同名任务不会替代原任务。
 5. 子会话使用 `.pstack/task-sessions/` 下的独立审计日志。测试并更新待办后，按配置运行 `pstack_verify`。最后调用 `pstack_closeout`，最终报告首行单独写 `PASS`、`ISSUES` 或 `BLOCKED`。只有 `VERIFIED` 或 `VERIFIED_WITH_DEGRADATION` 配合 `PASS` 才算交付。
-6. 快速派工非阻塞：连续提交多个 `pstack_task_create` 无需等待前面的子会话，它们会归入当前接收批次（跨父会话回合保持）。用 `pstack_task_batch` 传入 `action: "status"` 查看批次汇总（数量、任务、各抢占文件的归属与完成态、`reviewScope`）；全部任务终态后传入 `action: "close"` 收口——有任务未完成时拒绝并列出待处理编号，否则清空批次使下一次创建开启新批次。返回的 `reviewScope` 用于父会话随后正常执行 `pstack_verify`，`close` 本身不运行评审。
+6. `pstack_task_create` 保存任务后返回任务 ID 和 `queued` 或 `starting` 状态，可立即提交下一个任务。用 `pstack_task_status` 查询会话 ID 或启动失败原因。若状态为 `cancelling` 且有错误，可再次取消。连续提交的任务会归入当前接收批次（跨父会话回合保持）。每批最多接收 32 个任务，重试也占用名额。用 `pstack_task_batch` 传入 `action: "status"` 查看批次汇总。全部任务结束后用 `action: "close"` 归档，下一批可重新使用全部名额。父会话用返回的 `reviewScope` 单独执行 `pstack_verify`。
+7. 用 `pstack_task_batch` 传入 `action: "history"` 按从新到旧列出归档批次 ID。将返回的 `nextOffset` 作为下次的 `offset` 翻页。传入 `action: "status"` 和 `batchId` 查看历史批次。默认任务列表展示当前任务，仍可按任务 ID 查询归档记录或在新批次重试失败任务。
+8. 点击停止后，系统会并发向工作会话和原生子代理发送取消请求。确认会话空闲且写入结束后才回收租约。
 
 设置中“并行工作会话上限”可选 1–8，默认 4。“每阶段人数上限”单独控制各会话的讨论人数。每个父会话最多保存 32 次任务尝试。工作会话结束时自动检查队列。
 

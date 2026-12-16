@@ -977,3 +977,17 @@ test('a non-pstack aborted session does not list or interrupt native subagent de
   assert.equal(f.subagents.calls.filter(call => call[0] === 'listDescendants').length, 0)
   assert.equal(f.subagents.calls.filter(call => call[0] === 'interrupt').length, 0)
 })
+
+test('a hung native interrupt cannot delay other descendants and repeated IDs are deduplicated', async t => {
+  const f = await fixture(t)
+  await f.prepare()
+  const called = []
+  f.subagents.listDescendants = () => ['slow', 'sibling', 'sibling'].map(id => ({ kind: 'child', id }))
+  f.subagents.interrupt = id => {
+    called.push(id)
+    if (id === 'slow') return new Promise(() => {})
+  }
+  f.parent.append('turn/end', { reason: { kind: 'aborted' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(called, ['slow', 'sibling'])
+})

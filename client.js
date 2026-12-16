@@ -1279,7 +1279,7 @@ window.__ModuleLoader__.load({
     }
 
     const COLLAB_STATUS = {
-      queued: '排队中', starting: '启动中', waiting: '等待输入', failed: '失败', running: '执行中', pending: '等待启动', completed: '已完成', cancelled: '已取消',
+      queued: '排队中', starting: '启动中', cancelling: '停止中', waiting: '等待输入', failed: '失败', running: '执行中', pending: '等待启动', completed: '已完成', cancelled: '已取消',
       error: '未完成', unknown: '状态待确认', 'awaiting-summary': '等待汇总',
       interrupted: '本轮已中断', exited: '已退出',
       'not-verified': '收尾未验证',
