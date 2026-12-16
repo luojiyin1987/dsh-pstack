@@ -158,6 +158,8 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 ## 交付与验证
 
+评审凭据写入后，模型可以看到结论、发现、耗时和诊断事件数 `diagnostics.eventsInEvidence`。需要逐条排查时，打开 `evidence` 指向的 JSON 文件，查看 `diagnostics.recentEvents`。原生工具返回值也保留了这些事件。
+
 独立 CLI 评审超时默认 600 秒，可在设置中调整为 30–1800 秒。评审会保留脱敏的阶段、耗时、退出状态和错误类别证据；超时仍为未验证，不会自动重试或把 Key 存在当作调用成功。Codex 使用独立临时工作目录运行测试并创建临时数据，源码目录保持只读。需要修改源码的测试仍可能被阻止。
 
 并行编码优先使用原生文件写入/编辑工具。收尾的 `writingEvidence` 会记录可归因的 Agent、模型、文件路径和前后哈希；写不同文件可以并行。写同一文件冲突、失败写入或无法识别目标的并发 Shell 写入仍保持归因未验证。

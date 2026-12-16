@@ -138,6 +138,8 @@ The main agent frames work in ordinary text and opens `pstack_collaboration` bef
 
 ## Delivery and verification
 
+The model sees the review verdict, findings, timings and a count of diagnostic events in `diagnostics.eventsInEvidence` when a receipt is available. Open the JSON file at `evidence` to inspect the retained event sequence in `diagnostics.recentEvents`. The native tool value also keeps those events.
+
 Independent CLI review defaults to a 600-second deadline, configurable from 30 to 1800 seconds. Evidence retains sanitized progress metadata and failure categories rather than raw CLI output. Timeouts remain unverified and do not trigger automatic paid retries. Codex gets a disposable writable scratch for test fixtures while the actual source remains read-only; tests that need source mutations may still be blocked.
 
 Parallel coders should prefer native file write/edit tools. Closeout writingEvidence binds changed files to observed actors/models and before/after hashes. Distinct-file writes can overlap; same-file conflicts, failed writes or concurrent opaque Shell writes remain unattributed.

@@ -27,6 +27,23 @@ node scripts/report-fidelity.mjs /path/to/pstack > /tmp/pstack-fidelity.md
 
 Keep current documentation organized through [the documentation index](README.md). Keep the English and Chinese READMEs and guides aligned; historical defect reports are context, not current contracts. Update existing guides after implementing a request; use Git history for completed requests, handoffs and review transcripts. Retain upstream licensing and assets when removing obsolete project docs.
 
+## Measuring prompt size
+
+Run `node scripts/measure-prompts.mjs` for UTF-8 byte counts. The offline fixture exercises the skill provider, session preflight, tool registration, worker launch and verification renderer. It uses mock model metadata, an empty temporary workspace and synthetic reviewer events. No model runs.
+
+Use `--samples` with a local tokenizer to count tokens. For example, with Python, tiktoken and the GPT-2 vocabulary cached locally, run
+
+```sh
+node scripts/measure-prompts.mjs --samples | python3 -c '
+import json, sys, tiktoken
+encoder = tiktoken.get_encoding("gpt2")
+print({k: len(encoder.encode_ordinary(v)) for k, v in json.load(sys.stdin).items()})'
+```
+
+Compare revisions on the same host and path. Samples can include absolute paths. For one entry, add Entry, Preflight and Tools for the same profile. Entry already contains the workflow. Task mode replaces the ordinary tool list. For a worker, count workerKickoff, workerRules and workflow. The two receipts represent separate runs with 20 or 5,000 events.
+
+These counts measure plugin text before host formatting, truncation and caching. Actual usage also depends on the provider tokenizer, conversation, extra checks, tool traffic, reasoning and generated answers. Evaluate latency and task quality with the same model and tasks before drawing conclusions about them.
+
 ## npm packaging and CI
 
 Install the root package reproducibly with `npm ci --ignore-scripts`. The root has no third-party runtime dependencies; optional tools inside bundled skill directories have their own manifests and are not installed by this command.

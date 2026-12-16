@@ -62,6 +62,10 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
     assert.equal(result.value.diagnostics.spawnError, null)
     const stored = JSON.parse(await readFile(join(cwd, result.value.evidence), 'utf8'))
     assert.deepEqual(stored.diagnostics, result.value.diagnostics)
+    const rendered = JSON.stringify(result.content)
+    assert.ok(rendered.includes('eventsInEvidence'))
+    assert.ok(!rendered.includes('recentEvents'))
+    assert.ok(rendered.includes(result.value.evidence))
     assert.equal(runtime.query(session.id).verification.id, result.value.id)
   }
   const closeout = await tools.execute({ agent, signal: new AbortController().signal,
@@ -108,8 +112,14 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   }
   assert.deepEqual(await run('status', {}), { tasks: [] })
   assert.deepEqual(await run('status', { timeoutSeconds: 0 }), { tasks: [] })
-  const created = await run('create', { title: 'Native', writeScopes: ['worker-file'], prompt: 'Test the native validator',
+  let created = await run('create', { title: 'Native', writeScopes: ['worker-file'], prompt: 'Test the native validator',
     resourcePools: [{ name: 'environment', candidates: ['env:demo'], guardTools: ['deploy_demo'] }] })
+  assert.equal(created.status, 'starting')
+  const deadline = Date.now() + 3000
+  while (created.status === 'starting' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    created = await run('status', { taskId: created.id })
+  }
   assert.equal(created.status, 'running', JSON.stringify(created))
   for (const timeoutSeconds of [0, 0.01]) {
     const value = await run('status', { timeoutSeconds })
