@@ -1039,7 +1039,8 @@ window.__ModuleLoader__.load({
 
     function TaskCenter({ session }) {
       const [goals, setGoals] = React.useState([])
-      const [error, setError] = React.useState('')
+      const [pollError, setPollError] = React.useState('')
+      const [actionError, setActionError] = React.useState('')
       const [busy, setBusy] = React.useState(false)
       const [filter, setFilter] = React.useState('all')
       const [draft, setDraft] = React.useState({})
@@ -1052,8 +1053,13 @@ window.__ModuleLoader__.load({
             const res = await fetch(BASE + '/goals?session=' + encodeURIComponent(session), { cache: 'no-store', signal: abort.signal })
             const data = await res.json()
             if (!res.ok) throw new Error(data.reason)
-            if (!abort.signal.aborted) setGoals(data.goals)
-          } catch (err) { if (!abort.signal.aborted) setError(err.message) }
+            if (!abort.signal.aborted) {
+              setGoals(data.goals)
+              // A successful poll clears only its own transient error; an
+              // unresolved action error stays until a later action replaces it.
+              setPollError('')
+            }
+          } catch (err) { if (!abort.signal.aborted) setPollError(err.message) }
           if (!abort.signal.aborted) timer = setTimeout(load, 3000)
         }
         load()
@@ -1061,14 +1067,14 @@ window.__ModuleLoader__.load({
       }, [session, version])
       async function act(goal, action, fields) {
         setBusy(true)
-        setError('')
+        setActionError('')
         try {
           const res = await fetch(BASE + '/goals', { method: 'POST', credentials: 'same-origin',
             headers: { 'content-type': 'application/json', 'x-pstack-action': 'task-center' },
             body: JSON.stringify({ session, goalId: goal.id, revision: goal.revision, action, ...fields }) })
           if (!res.ok) throw new Error((await res.json()).reason)
           refresh(v => v + 1)
-        } catch (err) { setError(err.message) } finally { setBusy(false) }
+        } catch (err) { setActionError(err.message) } finally { setBusy(false) }
       }
       const button = (title, click, selected) => h('button', { key: title, type: 'button', disabled: busy, onClick: click,
         style: { padding: '4px 8px', margin: '4px 4px 0 0', color: 'inherit', cursor: 'pointer', border: '1px solid #8885',
@@ -1107,7 +1113,7 @@ window.__ModuleLoader__.load({
           button('停止全部后台需求', () => act({}, 'stop-all', {})),
         h('div', null, ...Object.entries({ all: '全部', approval: '审批', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
-        error && h('div', { role: 'alert', style: { color: '#da7755' } }, error),
+        (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
         ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
           h('article', { key: g.id, style: { borderTop: '1px solid #8884', marginTop: 10, paddingTop: 8 } },
             h('strong', null, g.id + ' · ' + g.title + ' · ' + (goalLabels[g.status] || g.status)),

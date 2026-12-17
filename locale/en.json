@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH pstack",
-    "description": "Task workflows and multi-model collaboration for DeepSeek Harness: on-demand skills for planning, implementation, review and delivery verification.",
+    "description": "Coordinate multiple models and agents in DeepSeek Harness. Dispatch work to parallel sessions, approve workflow upgrades and verify the integrated result.",
     "detail": "docs/GUIDE.md"
   }
 }

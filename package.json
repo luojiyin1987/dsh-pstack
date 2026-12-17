@@ -1,7 +1,7 @@
 {
   "name": "ds-harness-pstack",
   "version": "0.64.0",
-  "description": "Task workflows and multi-model collaboration for DeepSeek Harness, with on-demand skills for planning, implementation, review and delivery verification.",
+  "description": "Coordinate multiple models and agents in DeepSeek Harness. Dispatch work to parallel sessions, approve workflow upgrades and verify the integrated result.",
   "type": "module",
   "license": "MIT",
   "exports": {

@@ -150,9 +150,13 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     console: { info: () => {}, error: (...args) => { host.consoleErrors = [...(host.consoleErrors ?? []), args] }, warn: () => {} },
     fetch: async (url, options) => {
       if (String(url).includes('/mode?') && host.modeResponse) return host.modeResponse()
-      if (String(url).includes('/goals?')) return { ok: true, json: async () => ({ goals: host.goals ?? [] }) }
+      if (String(url).includes('/goals?')) {
+        if (host.rejectGoals) return { ok: false, status: 503, json: async () => ({ reason: 'transient goals failure' }) }
+        return { ok: true, json: async () => ({ goals: host.goals ?? [] }) }
+      }
       if (String(url).endsWith('/goals')) {
         host.lastDecision = { ...JSON.parse(options.body), via: options.headers['x-pstack-action'] }
+        if (host.rejectGoalAction) return { ok: false, status: 409, json: async () => ({ reason: 'goal action failed' }) }
         return { ok: true }
       }
       if (String(url).endsWith('/task-mode')) {
@@ -946,6 +950,31 @@ if (card !== undefined) {
   if (answer.id !== item.id || answer.selected[0] !== item.intent.approve) failures.push('incorrect approval answer')
   await native.onReject()
   if (answer.id !== item.id || answer.selected[0] !== item.intent.reject) failures.push('incorrect rejection answer')
+  // A transient poll failure surfaces, then clears on the next successful poll
+  // instead of leaving a sticky error.
+  host.rejectGoals = true
+  instance.advanceTime(3000); await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('task center did not surface a transient polling error')
+  host.rejectGoals = false
+  instance.advanceTime(3000); await instance.settle()
+  if (center().some(node => node.props?.role === 'alert')) failures.push('task center retained a stale polling error after a successful refresh')
+  // An action error is tracked separately from poll errors: a later transient
+  // poll failure must not overwrite it, and a successful poll must not clear it
+  // before the next action replaces it.
+  host.rejectGoalAction = true
+  center().find(node => node.type === 'button' && node.children.includes('取消')).props.onClick()
+  await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('task center did not surface an action error')
+  host.rejectGoals = true
+  instance.advanceTime(3000); await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('a transient poll failure erased the action error')
+  host.rejectGoals = false
+  instance.advanceTime(3000); await instance.settle()
+  if (!center().some(node => node.props?.role === 'alert')) failures.push('a successful poll cleared the action error early')
+  host.rejectGoalAction = false
+  center().find(node => node.type === 'button' && node.children.includes('取消')).props.onClick()
+  await instance.settle()
+  if (center().some(node => node.props?.role === 'alert')) failures.push('a new action did not clear the action error')
   for (const cause of ['busy', 'participants', 'host']) {
     props.useSessionStatus = () => cause === 'busy' ? 'running' : 'idle'
     host.execution = { participants: cause === 'participants' ? [{ id: 'worker' }] : [] }

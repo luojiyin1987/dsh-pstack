@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH pstack",
-    "description": "DeepSeek Harness 的任务流程与多模型协作插件：按需加载技能，协助任务拆解、开发、评审和交付验证。",
+    "description": "在 DeepSeek Harness 中调度多个模型与 Agent。父会话派单后可继续接收需求，工作会话并行开发，按需申请开启 /pstack，最后由独立会话验收集成结果。",
     "detail": "docs/GUIDE.zh.md"
   }
 }

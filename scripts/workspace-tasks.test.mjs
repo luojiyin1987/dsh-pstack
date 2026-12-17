@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
 import { projectFingerprint } from '../lib/project-checks.mjs'
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
+import { runCheck } from '../lib/workspace-checks.mjs'
+import { scopedConflict } from '../lib/workspace-scheduler.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
 
@@ -3034,4 +3036,525 @@ test('Full dependencies follow retries for cycle checks and amendments', async t
   assert.equal(revised.tasks.find(task => task.id === b.id).status, 'cancelled')
   assert.equal(revised.tasks.filter(task => task.revision === 2).length, 2)
   await Promise.all(revised.tasks.filter(task => task.revision === 2).map(task => f.started(task)))
+})
+
+// --- CR regression tests (19bccea..HEAD Full-mode findings) ---
+
+test('Full cancelling one task progresses the goal and acceptance covers the remaining deliverable', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('partial cancel', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.control(goal.goalId, { action: 'cancel', taskId: a.id })
+  // A cancelled sibling must not block the goal.
+  assert.notEqual((await f.view()).goals[0].status, 'blocked')
+  assert.equal((await f.view()).goals[0].tasks.find(row => row.id === a.id).status, 'cancelled')
+  await f.plan(b, 'src')
+  await f.finish(b)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(review.role, 'acceptance')
+  await f.check(review)
+  await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration passed', coverage: ['integration passed'] })
+  finishChild(f, review)
+  f.stop(review)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status, 'verified')
+})
+
+test('Full cancelling every worker blocks the goal without opening an empty acceptance', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('all cancelled', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.control(goal.goalId, { action: 'cancel', taskId: a.id })
+  await f.control(goal.goalId, { action: 'cancel', taskId: b.id })
+  const group = (await f.view()).goals[0]
+  assert.equal(group.status, 'blocked')
+  assert.equal(group.tasks.filter(t => t.role === 'acceptance').length, 0)
+})
+
+test('Full failed deliverable still blocks the goal while siblings complete', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('failed blocks', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.work(a, { action: 'report', verdict: 'BLOCKED', evidence: 'host unavailable' })
+  f.stop(a)
+  await f.plan(b, 'src')
+  await f.finish(b)
+  assert.equal((await f.view()).goals[0].status, 'blocked')
+})
+
+test('Full cancel-goal failure keeps the goal retryable and a later stop succeeds', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('stubborn')
+  const cancel = f.services.sessionController.cancel
+  let failures = 0
+  f.services.sessionController.cancel = async request => {
+    if (failures++ < 1) return { accepted: false }
+    return cancel(request)
+  }
+  await assert.rejects(f.control(a.goalId, { action: 'cancel-goal' }), /rejected cancellation/)
+  const mid = (await f.view()).goals[0]
+  assert.notEqual(mid.status, 'cancelled')
+  assert.equal(mid.tasks[0].status, 'cancelling')
+  await f.control(a.goalId, { action: 'cancel-goal' })
+  const done = (await f.view()).goals[0]
+  assert.equal(done.status, 'cancelled')
+  assert.equal(done.tasks[0].status, 'cancelled')
+})
+
+test('Full failed task cancellation is retryable and releases its scheduler slot', async t => {
+  const f = await fullFixture(t, { concurrency: 1 })
+  const a = await f.start('slot holder')
+  const b = await f.start('waiting')
+  assert.equal(b.status, 'queued')
+  const cancel = f.services.sessionController.cancel
+  let failures = 0
+  f.services.sessionController.cancel = async request => {
+    if (failures++ < 1) return { accepted: false }
+    return cancel(request)
+  }
+  await assert.rejects(f.control(a.goalId, { action: 'cancel', taskId: a.id }), /rejected cancellation/)
+  assert.equal((await f.view()).goals.find(g => g.id === a.goalId).tasks[0].status, 'cancelling')
+  await f.control(a.goalId, { action: 'cancel', taskId: a.id })
+  const resumed = await f.started(f.tasks.get(f.root, b.id))
+  assert.equal(resumed.status, 'running')
+})
+
+test('Full coordinators sharing a cwd serialize overlapping grants and resume after release', async t => {
+  const f = await fullFixture(t)
+  const bSession = { id: 'coord-B', header: { cwd: f.cwd, agentPreset: 'fixture' }, active: true, events: [],
+    append(type, data) { this.events.push({ type, data }) }, snapshotEvents() { return this.events } }
+  f.agents.set('coord-B', { session: bSession })
+  f.states.set('coord-B', { running: false, queue: [], pendingInput: [] })
+  await f.tasks.setEnabled('coord-B', true)
+  const run = (name, agent, args, extra) => f.definitions.get(name).definition.execute(args, { agent, signal: new AbortController().signal, ...extra })
+  const dispatch = async (agent, title) => {
+    let concluded = false
+    const receipt = await run('pstack_task_create', agent, { title, prompt: title }, { callId: title, concludeTurn() { concluded = true } })
+    assert.equal(concluded, true)
+    return receipt
+  }
+  const poll = async (agent, id) => {
+    let task = await f.tasks.get(agent, id)
+    const deadline = Date.now() + 3000
+    while (task.status === 'starting') {
+      assert.ok(Date.now() < deadline, `startup timed out for ${id}`)
+      await new Promise(r => setTimeout(r, 5))
+      task = await f.tasks.get(agent, id)
+    }
+    return task
+  }
+  const coordB = f.agents.get('coord-B')
+  const a = await poll(f.root, (await dispatch(f.root, 'A')).tasks[0].id)
+  const b = await poll(coordB, (await dispatch(coordB, 'B')).tasks[0].id)
+  assert.equal(a.status, 'running')
+  assert.equal(b.status, 'running')
+  await f.plan(a, 'src')
+  const blocked = await f.plan(b, 'src/a')
+  assert.equal(blocked.parked, 'resources')
+  assert.deepEqual(blocked.blockers, [a.id])
+  // B parks automatically once its worker idles. Observe the persisted tree
+  // only: no manual list/get may drive the release below.
+  const file = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  const observe = async (id, want) => {
+    const deadline = Date.now() + 3000
+    let status
+    while (Date.now() < deadline) {
+      const data = JSON.parse(await readFile(file, 'utf8'))
+      status = data.tasks.find(t => t.id === id)?.status
+      if (status === want) return status
+      await new Promise(r => setTimeout(r, 10))
+    }
+    return status
+  }
+  f.stop(b)
+  assert.equal(await observe(b.id, 'parked'), 'parked')
+  // Release A so the second coordinator can grant the overlapping scope.
+  await f.control(a.goalId, { action: 'cancel', taskId: a.id })
+  assert.equal(await observe(b.id, 'running'), 'running')
+})
+
+test('Full granted workers block overlapping legacy retries while disjoint work runs', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('granted full')
+  await f.plan(a, 'src')
+  // Legacy retry overlapping the granted Full worker must wait.
+  const overlapping = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src'] })
+  assert.equal(overlapping.status, 'queued')
+  // Disjoint legacy work may run concurrently.
+  const disjoint = await f.started(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['docs'] }))
+  assert.equal(disjoint.status, 'running')
+  // Release the Full worker and the overlapping legacy task proceeds.
+  await f.control(a.goalId, { action: 'cancel', taskId: a.id })
+  const deadline = Date.now() + 3000
+  let resumed = await f.tasks.get(f.root, overlapping.id)
+  while (resumed.status !== 'running') {
+    assert.ok(Date.now() < deadline, 'overlapping legacy retry never started')
+    await new Promise(r => setTimeout(r, 5))
+    resumed = await f.tasks.get(f.root, overlapping.id)
+  }
+  assert.equal(resumed.status, 'running')
+})
+
+test('Full revision preserves an unaffected pending approval and expires affected ones', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('approval isolation', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.work(a, { action: 'upgrade', question: 'May I?' })
+  f.stop(a)
+  await f.work(b, { action: 'question', question: 'Choose format', choices: ['JSON', 'YAML'] })
+  f.stop(b)
+  await f.sync()
+  const before = (await f.view()).goals[0]
+  const upgrade = before.approvals.find(x => x.kind === 'upgrade')
+  const question = before.approvals.find(x => x.kind === 'question')
+  assert.equal(upgrade.taskIds[0], a.id)
+  assert.equal(question.taskIds[0], b.id)
+  await f.control(goal.goalId, { action: 'revise', taskIds: [a.id], prompt: 'amend A' })
+  const revised = (await f.view()).goals[0]
+  assert.equal(revised.revision, 2)
+  // B's question approval is preserved (same id, still pending), not re-asked.
+  const kept = revised.approvals.find(x => x.id === question.id)
+  assert.ok(kept, 'unaffected approval was dropped')
+  assert.equal(kept.status, 'pending')
+  assert.equal(kept.revision, 2)
+  // A's affected upgrade approval is expired and cannot bypass consent.
+  const expired = revised.approvals.find(x => x.id === upgrade.id)
+  assert.equal(expired.status, 'expired')
+  await assert.rejects(f.control(goal.goalId, { action: 'decide', approvalId: upgrade.id, answer: 'approve' }, 'user'), /Stale/)
+  // One answer resumes B without a second approval.
+  await f.control(goal.goalId, { action: 'decide', approvalId: question.id, answer: 'JSON' }, 'user')
+  const resumed = await f.started(f.tasks.get(f.root, b.id))
+  assert.equal(resumed.status, 'running')
+  await f.control(goal.goalId, { action: 'cancel-goal' })
+})
+
+test('Full revision preserves task-specific acceptance criteria', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('criteria', { tasks: [
+    { title: 'A', prompt: 'Edit A', criteria: ['a-only'] },
+    { title: 'B', prompt: 'Edit B', criteria: ['b-only'] },
+  ] })
+  const [a] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.control(goal.goalId, { action: 'revise', taskIds: [a.id], prompt: 'amend' })
+  await f.started((await f.view()).goals[0].tasks.at(-1))
+  const data = JSON.parse(await readFile(join(f.cwd, '.pstack', 'workspace-tasks', 'root.json'), 'utf8'))
+  const replacement = data.tasks.find(t => t.title === 'A' && t.revision === 2)
+  assert.ok(replacement, 'replacement task missing')
+  assert.notEqual(replacement.id, a.id)
+  assert.deepEqual(replacement.criteria, ['a-only'])
+  await f.control(goal.goalId, { action: 'cancel-goal' })
+})
+
+test('Full acceptance rejects ISSUES with an unknown taskId without blocking the goal', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('owner')
+  await f.plan(a, 'src')
+  await f.finish(a)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await assert.rejects(f.work(review, { action: 'report', verdict: 'ISSUES', taskId: 'task-missing', evidence: 'broken' }), /deliverable/)
+  const group = (await f.view()).goals[0]
+  assert.equal(group.status, 'acceptance')
+  assert.equal(group.tasks.at(-1).status, 'running')
+  // A valid completed owner still opens a repair.
+  await f.work(review, { action: 'report', verdict: 'ISSUES', taskId: a.id, evidence: 'broken' })
+  f.stop(review)
+  await f.sync()
+  await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal((await f.view()).goals[0].repairs, 1)
+  await f.control(a.goalId, { action: 'cancel-goal' })
+})
+
+test('cargo zero-test targets do not fail a run with passing unit tests', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'pstack-cargo-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const task = { auditLog: '.pstack/task-sessions/cargo.tsv', writeScopes: [] }
+  const exec = { agent: {}, signal: new AbortController().signal, callId: 'cargo-check' }
+  const tool = stdout => ({ execute: async () => ({ results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: stdout } } } }] }) })
+  const withTests = await runCheck(tool('running 3 tests\ntest tests::add ... ok\ntest tests::sub ... ok\ntest result: ok. 3 passed; 0 failed; 0 ignored\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n'), exec, cwd, task, 'cargo')
+  assert.equal(withTests.passed, true)
+  const noTests = await runCheck(tool('running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n'), exec, cwd, task, 'cargo')
+  assert.equal(noTests.passed, false)
+  // Other suites keep their zero-test rejection.
+  const nodeEmpty = await runCheck(tool('tests 0\npass 0\nfail 0\n'), exec, cwd, task, 'node')
+  assert.equal(nodeEmpty.passed, false)
+})
+
+test('cargo empty/passing detection reads the full output before truncating storage', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'pstack-cargo-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const task = { auditLog: '.pstack/task-sessions/cargo.tsv', writeScopes: [] }
+  const exec = { agent: {}, signal: new AbortController().signal, callId: 'cargo-check' }
+  const tool = (stdout, stderr = '') => ({ execute: async () => ({ results: [{ result: { isError: false,
+    value: { exitCode: 0, stdout: { text: stdout }, stderr: { text: stderr } } } }] }) })
+  // The passing `test ... ok` lines sit beyond the 2400-char storage tail, but a
+  // trailing empty doc-test target ("running 0 tests") must not fail the run.
+  const longPassing = 'test tests::unit ... ok\n' + 'warning: noise\n'.repeat(200) +
+    'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n'
+  assert.equal((await runCheck(tool(longPassing), exec, cwd, task, 'cargo')).passed, true)
+  // The empty marker is followed by >2400 chars of stderr, so truncation would
+  // hide it; the run must still reject.
+  const empty = 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n'
+  const stderr = 'warning: tail\n'.repeat(300)
+  assert.equal((await runCheck(tool(empty, stderr), exec, cwd, task, 'cargo')).passed, false)
+})
+
+test('unscoped legacy writers conflict symmetrically with granted Full writers and readers', () => {
+  const legacy = { writeScopes: [] } // no goalId: owns the whole directory
+  const fullWriter = { goalId: 'G', granted: true, writeScopes: ['src'] }
+  const fullReader = { goalId: 'G', granted: true, writeScopes: [], readFiles: ['docs'] }
+  for (const [a, b] of [[legacy, fullWriter], [fullWriter, legacy], [legacy, fullReader], [fullReader, legacy]]) {
+    assert.equal(scopedConflict(a, b), true)
+  }
+  const scopedLegacy = { writeScopes: ['docs'] }
+  assert.equal(scopedConflict(scopedLegacy, fullWriter), false)
+  assert.equal(scopedConflict(fullWriter, scopedLegacy), false)
+})
+
+test('Full stop-all persists cancelled goals so a restart still reports them cancelled', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('before')
+  const b = await f.start('second')
+  const result = await f.control(null, { action: 'stop-all' }, 'user')
+  assert.deepEqual(result.stopped, [a.goalId, b.goalId])
+  const restored = f.make()
+  const goals = (await restored.full.center('root')).goals
+  assert.equal(goals.length, 2)
+  assert.ok(goals.every(g => g.status === 'cancelled'))
+  assert.ok(goals.every(g => g.tasks.every(t => t.status === 'cancelled')))
+})
+
+test('legacy writers serialize against a granted Full worker in another coordinator sharing cwd', async t => {
+  const f = await fullFixture(t)
+  const bSession = { id: 'coord-B', header: { cwd: f.cwd, agentPreset: 'fixture' }, active: true, events: [],
+    append(type, data) { this.events.push({ type, data }) }, snapshotEvents() { return this.events } }
+  f.agents.set('coord-B', { session: bSession })
+  f.states.set('coord-B', { running: false, queue: [], pendingInput: [] })
+  await f.tasks.setEnabled('coord-B', true)
+  const coordB = f.agents.get('coord-B')
+  const a = await f.start('granted full')
+  await f.plan(a, 'src')
+  const pollStart = async (agent, id) => {
+    let task = await f.tasks.get(agent, id)
+    const deadline = Date.now() + 3000
+    while (task.status === 'starting') {
+      assert.ok(Date.now() < deadline, `startup timed out for ${id}`)
+      await new Promise(r => setTimeout(r, 5))
+      task = await f.tasks.get(agent, id)
+    }
+    return task
+  }
+  // Overlapping legacy work must wait on the granted Full worker in the peer tree.
+  const overlapping = await f.tasks.create(coordB, { ...taskArgs, writeScopes: ['src'] })
+  assert.equal(overlapping.status, 'queued')
+  // Disjoint legacy work runs immediately.
+  const disjoint = await pollStart(coordB, (await f.tasks.create(coordB, { ...taskArgs, writeScopes: ['docs'] })).id)
+  assert.equal(disjoint.status, 'running')
+  // Release the Full worker; the overlapping legacy task resumes automatically.
+  await f.control(a.goalId, { action: 'cancel', taskId: a.id })
+  const file = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  const deadline = Date.now() + 3000
+  let status
+  while (Date.now() < deadline) {
+    const data = JSON.parse(await readFile(file, 'utf8'))
+    status = data.tasks.find(t => t.id === overlapping.id)?.status
+    if (status === 'running') break
+    await new Promise(r => setTimeout(r, 10))
+  }
+  assert.equal(status, 'running')
+})
+
+// A second Full coordinator in the same workspace directory. Its tree shares the
+// root cwd, so a task there can be parked on a scope held by the root tree.
+function addCoordinator(f, id) {
+  const session = { id, header: { cwd: f.cwd, agentPreset: 'fixture' }, active: true, events: [],
+    append(type, data) { this.events.push({ type, data }) }, snapshotEvents() { return this.events } }
+  f.agents.set(id, { session })
+  f.states.set(id, { running: false, queue: [], pendingInput: [] })
+  return f.agents.get(id)
+}
+// Dispatch a Full goal on a peer coordinator, mirroring fullFixture.dispatch but
+// against an arbitrary agent.
+async function dispatchPeer(f, agent, title) {
+  let concluded = false
+  const receipt = await f.definitions.get('pstack_task_create').definition.execute(
+    { title, prompt: title }, { agent, signal: new AbortController().signal, callId: title, concludeTurn() { concluded = true } })
+  assert.equal(concluded, true)
+  return receipt
+}
+async function pollPeer(f, agent, id) {
+  let task = await f.tasks.get(agent, id)
+  const deadline = Date.now() + 3000
+  while (task.status === 'starting') {
+    assert.ok(Date.now() < deadline, `startup timed out for ${id}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    task = await f.tasks.get(agent, id)
+  }
+  return task
+}
+// Read the peer's persisted tree only: no list/get/wait may drive the release.
+async function persistedStatus(file, id) {
+  const data = JSON.parse(await readFile(file, 'utf8'))
+  return data.tasks.find(task => task.id === id)?.status
+}
+async function awaitStatus(file, id, want, timeout = 3000) {
+  const deadline = Date.now() + timeout
+  let status
+  while (Date.now() < deadline) {
+    status = await persistedStatus(file, id)
+    if (status === want) return status
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  return status
+}
+
+test('closeout observation of a completion wakes a parked same-cwd coordinator', async t => {
+  const f = await fixture(t)
+  await f.tasks.setEnabled('root', true)
+  const coordB = addCoordinator(f, 'coord-B')
+  await f.tasks.setEnabled('coord-B', true)
+  // A owns `src`; B queues on the same scope and stays parked until it releases.
+  const a = await f.started(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src'] }))
+  assert.equal(a.status, 'running')
+  const b = await f.tasks.create(coordB, { ...taskArgs, writeScopes: ['src'] })
+  assert.equal(b.status, 'queued')
+  const bFile = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  // Let B's own intake wake fire while A still runs, so only the closeout
+  // observation can resume it afterwards.
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.equal(await persistedStatus(bFile, b.id), 'queued')
+  // Complete A only through the closeout observation path: no list/get/wait.
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+  await f.tasks.closeoutIssues(f.root.session, a.id)
+  // B must resume automatically once A's completion is persisted.
+  assert.equal(await awaitStatus(bFile, b.id, 'running'), 'running')
+})
+
+test('failed launch wakes a parked same-cwd coordinator', async t => {
+  const f = await fullFixture(t)
+  const coordB = addCoordinator(f, 'coord-B')
+  await f.tasks.setEnabled('coord-B', true)
+  // Hold the legacy launch open so B can park while A is still starting.
+  const entered = deferred(), gate = deferred()
+  let firstChild
+  const basePrompt = f.services.sessionController.prompt
+  f.services.sessionController.prompt = request => {
+    if (!firstChild) {
+      firstChild = request.sessionId
+      entered.resolve()
+      return gate.promise.then(() => { throw new Error('prompt rejected') })
+    }
+    return basePrompt(request)
+  }
+  const a = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src'] })
+  await entered.promise
+  assert.equal(a.status, 'starting')
+  // B parks on the scope still held by the starting legacy writer.
+  const b = await pollPeer(f, coordB, (await dispatchPeer(f, coordB, 'blocked')).tasks[0].id)
+  await f.plan(b, 'src/a')
+  f.stop(b)
+  const bFile = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  assert.equal(await awaitStatus(bFile, b.id, 'parked'), 'parked')
+  // Fail A's launch; its persisted failure must wake B to re-grant on its own.
+  gate.resolve()
+  assert.equal(await awaitStatus(bFile, b.id, 'running'), 'running')
+})
+
+test('deferred cancellation finalized after a write drains wakes a parked peer', async t => {
+  const f = await fullFixture(t)
+  const coordB = addCoordinator(f, 'coord-B')
+  await f.tasks.setEnabled('coord-B', true)
+  const a = await f.start('owner')
+  await f.plan(a, 'src')
+  const b = await pollPeer(f, coordB, (await dispatchPeer(f, coordB, 'blocked')).tasks[0].id)
+  await f.plan(b, 'src/a')
+  f.stop(b)
+  const bFile = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  assert.equal(await awaitStatus(bFile, b.id, 'parked'), 'parked')
+  // Hold an active write on A, then cancel while the write is still held.
+  const workerSession = f.agents.get(a.sessionId).session
+  const writeHeld = deferred(), writeGate = deferred()
+  const lease = f.tasks.withWriteLease(workerSession, f.cwd, { file_path: 'src/x.js' }, async () => {
+    writeHeld.resolve()
+    await writeGate.promise
+  })
+  await writeHeld.promise
+  await f.control(a.goalId, { action: 'cancel', taskId: a.id })
+  // A is cancelling (still LIVE) with its write held. Let the early peer wake
+  // fire and prove B stays parked, then drain the write to finalize the cancel.
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.equal(await persistedStatus(bFile, b.id), 'parked')
+  writeGate.resolve()
+  await lease
+  // The finalized cancellation must wake B without any manual list/get/wait.
+  assert.equal(await awaitStatus(bFile, b.id, 'running'), 'running')
+})
+
+test('two coordinators saving terminal transitions in one tick both wake and resume queued peers', async t => {
+  const f = await fixture(t, { concurrency: 1 })
+  await f.tasks.setEnabled('root', true)
+  const coordB = addCoordinator(f, 'coord-B')
+  await f.tasks.setEnabled('coord-B', true)
+
+  // Holders first, so the cross-tree conflicts park the waiters deterministically:
+  // root owns 'src', coord-B owns 'docs', and each has a queued task blocked on
+  // the other coordinator's scope.
+  const a = await f.started(f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src'] }))
+  const bHolder = await pollPeer(f, coordB, (await f.tasks.create(coordB, { ...taskArgs, writeScopes: ['docs'] })).id)
+  const aWait = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['docs'] })
+  const b = await f.tasks.create(coordB, { ...taskArgs, writeScopes: ['src'] })
+  assert.equal(a.status, 'running')
+  assert.equal(bHolder.status, 'running')
+  assert.equal(aWait.status, 'queued')
+  assert.equal(b.status, 'queued')
+
+  // Both children finish in the same tick. Mock setTimeout so the coalesced
+  // peer wake cannot fire between the two saves: both terminal transitions are
+  // persisted before any peer is woken, which is exactly the dropped-notification
+  // case the coalesced save timer must handle.
+  f.states.set(a.sessionId, { running: false, queue: [], pendingInput: [] })
+  f.states.set(bHolder.sessionId, { running: false, queue: [], pendingInput: [] })
+  finishChild(f, a)
+  finishChild(f, bHolder)
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await Promise.all([
+      f.tasks.closeoutIssues(f.root.session, a.id),
+      f.tasks.closeoutIssues(coordB.session, bHolder.id),
+    ])
+    // Fire the coalesced peer wake, then the refresh timers it schedules.
+    t.mock.timers.tick(0)
+    t.mock.timers.tick(750)
+  } finally {
+    t.mock.timers.reset()
+  }
+
+  // Both replacements must start automatically: neither coordinator may be
+  // skipped as the excluded saver, so no manual list/get/wait drives the release.
+  const rootFile = join(f.cwd, '.pstack', 'workspace-tasks', 'root.json')
+  const bFile = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  assert.equal(await awaitStatus(rootFile, aWait.id, 'running'), 'running')
+  assert.equal(await awaitStatus(bFile, b.id, 'running'), 'running')
+})
+
+test('Full cancelling a prerequisite fails its dependent and blocks the goal instead of parking forever', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('dependency cancel', { tasks: [taskArgs, taskArgs, taskArgs] })
+  const [a, b, c] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  // B depends on A; A is still unfinished, so B parks until A completes.
+  await f.plan(b, 'ui', { dependencies: [a.id] })
+  f.stop(b)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].tasks.find(t => t.id === b.id).status, 'parked')
+
+  // Cancel A: B can never proceed, so it must be failed and the goal blocked.
+  await f.control(goal.goalId, { action: 'cancel', taskId: a.id })
+  const group = (await f.view()).goals[0]
+  assert.equal(group.status, 'blocked')
+  const dependent = group.tasks.find(t => t.id === b.id)
+  assert.equal(dependent.status, 'failed')
+  assert.match(dependent.error, /Dependency cancelled/)
+  // An independent sibling with no cancelled dependency still progresses.
+  assert.equal(group.tasks.find(t => t.id === c.id).status, 'running')
 })
