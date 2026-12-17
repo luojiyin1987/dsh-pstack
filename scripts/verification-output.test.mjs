@@ -213,6 +213,22 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
     calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] })
   assert.equal((await submit('plan', { action: 'register', plan: 'change file', writeScopes: ['src'] })).results[0].result.value.phase, 'implementation')
+  // Native tool policy must allow the exact nested check while rejecting
+  // direct worker shell calls. Keep this host fixture independent of OS sandboxes.
+  const removeShell = tools.register({ name: 'bash', description: 'Test runner fixture',
+    parameters: { type: 'object', additionalProperties: true },
+    output: { schema: { type: 'object', additionalProperties: true }, render: () => [{ type: 'text', text: 'passed' }] },
+    execute: async args => {
+      assert.match(args.command, /node --test$/)
+      return { exitCode: 0, stdout: { text: 'tests 1 passed' } }
+    },
+  })
+  const runTool = async (name, args) => (await tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
+    calls: [{ type: 'tool-call', id: 'full-' + name, name, arguments: JSON.stringify(args) }] })).results[0].result
+  assert.equal((await runTool('bash', { command: 'node --test' })).isError, true)
+  const check = await runTool('pstack_check', { suite: 'node' })
+  assert.equal(check.value?.passed, true, JSON.stringify(check))
+  removeShell()
   assert.equal((await submit('upgrade', { action: 'upgrade', question: 'Need independent review' })).concluded, true)
   assert.equal((await tasks.full.center(session.id)).goals[0].approvals[0].authority, 'user')
   session.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })

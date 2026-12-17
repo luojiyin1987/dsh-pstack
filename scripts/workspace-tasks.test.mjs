@@ -2676,13 +2676,17 @@ test('Full plans serialize cross-goal conflicts and resume on release, with inde
   await f.finish(a)
   const group = (await f.view()).goals[0]
   assert.equal(group.status, 'acceptance')
-  assert.equal((await f.started((await f.view()).goals[1].tasks[0])).status, 'running')
   const acceptance = await f.started(group.tasks.at(-1))
+  const waiting = (await f.view()).goals[1].tasks[0]
+  assert.equal(waiting.status, 'parked')
+  assert.deepEqual(waiting.blockers, [acceptance.id])
   assert.equal(acceptance.mode, 'standard')
   assert.ok(f.tasks.writeDenial(f.agents.get(acceptance.sessionId).session, f.cwd, { path: 'src' }))
   await f.work(acceptance, { action: 'report', verdict: 'ISSUES', taskId: a.id, evidence: 'broken contract' })
   f.stop(acceptance)
   await f.sync()
+  assert.equal((await f.started((await f.view()).goals[1].tasks[0])).status, 'running')
+  await f.control(b.goalId, { action: 'cancel-goal' })
   const repair = await f.started((await f.view()).goals[0].tasks.at(-1))
   assert.equal(repair.role, 'repair')
   await f.plan(repair, 'other')
@@ -2883,4 +2887,70 @@ test('Full task center API binds approvals to a session and rejects cross-site o
   assert.equal((await request(body, headers)).status, 409)
   const worker = await f.started((await f.view()).goals[0].tasks[0])
   assert.equal(worker.mode, 'standard')
+})
+
+test('Full background workers reach acceptance without parent polling or a new user turn', { timeout: 10000 }, async t => {
+  const f = await fullFixture(t)
+  // Only observe the passive UI projection. No list, get, wait or sync operation.
+  async function observe(select) {
+    const deadline = Date.now() + 4000
+    while (Date.now() < deadline) {
+      const result = select((await f.view()).goals[0])
+      if (result) return result
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.fail('Background transition timed out')
+  }
+  await f.dispatch('integrated', { tasks: [taskArgs, taskArgs] })
+  const workers = await observe(g => g.tasks.every(row => row.status === 'running') && g.tasks)
+  const end = task => {
+    f.stop(task)
+    f.ctx.hooks.get('session/event')(f.agents.get(task.sessionId).session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  }
+  for (const task of workers) {
+    await f.plan(task, task.id)
+    await f.check(task)
+    await f.work(task, { action: 'report', verdict: 'PASS', evidence: 'local tests' })
+    end(task)
+  }
+  const reviewer = await observe(g => g.tasks.find(t => t.role === 'acceptance' && t.status === 'running'))
+  await f.check(reviewer)
+  await f.work(reviewer, { action: 'report', verdict: 'PASS', coverage: ['both modules'], evidence: 'integration' })
+  finishChild(f, reviewer)
+  end(reviewer)
+  const verified = await observe(g => g.status === 'verified' && g)
+  assert.equal(verified.tasks.length, 3)
+  assert.equal(f.calls.filter(([key]) => key === 'wait').length, 0)
+  assert.equal(f.calls.filter(([key, req]) => key === 'prompt' && req.sessionId === 'root').length, 0)
+})
+
+test('Full interrupted test cannot reuse earlier passing evidence', async t => {
+  const f = await fullFixture(t)
+  const task = await f.start('repeat')
+  await f.plan(task, 'src')
+  await f.check(task)
+  f.services.tools.execute = async () => ({ results: [] })
+  await assert.rejects(f.check(task), /No terminal test result/)
+  await assert.rejects(f.work(task, { action: 'report', verdict: 'PASS', evidence: 'old' }), /evidence/)
+  const checks = (await f.view()).goals[0].tasks[0].checks
+  assert.deepEqual(checks.map(item => item.passed), [true, false])
+})
+
+test('Full dependencies follow retries for cycle checks and amendments', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('retry graph', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(task => f.started(task)))
+  await f.plan(b, 'ui', { dependencies: [a.id] })
+  f.stop(b)
+  await f.work(a, { action: 'report', verdict: 'BLOCKED', evidence: 'host unavailable' })
+  f.stop(a)
+  await f.sync()
+  await f.control(goal.goalId, { action: 'retry', taskId: a.id })
+  const next = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await assert.rejects(f.plan(next, 'api', { dependencies: [b.id] }), /Cyclic/)
+  await f.control(goal.goalId, { action: 'revise', taskIds: [next.id], prompt: 'new endpoint' })
+  const revised = (await f.view()).goals[0]
+  assert.equal(revised.tasks.find(task => task.id === b.id).status, 'cancelled')
+  assert.equal(revised.tasks.filter(task => task.revision === 2).length, 2)
+  await Promise.all(revised.tasks.filter(task => task.revision === 2).map(task => f.started(task)))
 })
