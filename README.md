@@ -6,7 +6,7 @@ DSH pstack brings Lauren Tan's pstack workflow to DeepSeek Harness. Use `/pstack
 
 - **Model routing.** Assign models and reasoning effort to five roles or choose from strong, medium and weak model pools. Preflight checks which routes are available.
 - **Multi-agent discussion.** See each agent's progress and conclusions side by side. You can choose a proposal before work continues. The participant limit is 1–5 per stage, with a default of 3.
-- **Multi-session work.** Dispatch independent Lite workers, approve Standard upgrades and track integration acceptance in the task center. Concurrency defaults to unlimited.
+- **Multi-session work.** Dispatch independent Lite workers, approve Standard upgrades in DSH’s native card and track integration acceptance in the task center. Concurrency defaults to unlimited.
 - **Verification.** Research agents run read-only. Optional Codex or Cursor CLI review checks the assigned module against its starting state. An independent acceptance session checks the integrated result in Full mode.
 - **Project actions.** Put build, test or push commands in a workspace-local `pstack.actions.json`; they appear as compact shortcuts above the composer, with confirmation and captured output.
 
@@ -76,7 +76,7 @@ Register the shared schema before editing it. Check the order and inventory cont
 together with offline integration tests and report any unresolved issues.
 ```
 
-Workers register their own scopes after design and acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) at the contested step. The coordinator can take another request after dispatch. Follow approvals and final verification in the task center.
+Workers register their own scopes after design and acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) at the contested step. The coordinator can take another request after dispatch. Respond in DSH’s native approval and question interfaces. The task center shows decision history and final verification.
 
 ## Documentation and development
 

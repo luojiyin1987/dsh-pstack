@@ -34,7 +34,7 @@ macOS 默认读取 `/Applications/DeepSeek Harness.app`。其他安装需设置 
 
 ## 多会话验收
 
-脚本会在隔离的 DSH Web 中检查默认并行工作会话数与每阶段人数能否分别保存，通过输入框状态菜单切换 Standard 和 Full，读取任务中心，并恢复一条暂停中的 Lite 升级申请。脚本点击「允许开启 /pstack」后检查服务端记录的审批人、Standard 模式和暂停状态。暂停用于确保该步骤不会请求真实模型。保留的 `full-center.png` 和 `full-approval.png` 可用于核对菜单布局。
+脚本会在隔离的 DSH Web 中检查默认并行工作会话数与每阶段人数能否分别保存，通过输入框状态菜单切换 Standard 和 Full，读取任务中心，并恢复一条暂停中的 Lite 升级申请。脚本在任务中心关闭时点击 DSH 原生审批卡片的「允许开启 /pstack」，再检查服务端记录的审批人、Standard 模式和暂停状态。暂停用于确保该步骤不会请求真实模型。保留的 `full-center.png` 和 `full-approval.png` 可用于核对任务中心及原生卡片布局。
 
 ## 自动检查
 

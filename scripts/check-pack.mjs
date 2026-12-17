@@ -35,7 +35,7 @@ try {
   else assert.equal(packed.integrity, integrity, 'packed artifact integrity mismatch')
   const paths = new Set(packed.files.map(file => file.path))
   for (const required of ['index.js', 'client.js', 'dsh-plugin.json', 'cordis.patch.yml',
-    'lib/workspace-full.mjs', 'lib/workspace-goals.mjs', 'lib/workspace-checks.mjs',
+    'lib/workspace-full.mjs', 'lib/workspace-goals.mjs', 'lib/workspace-checks.mjs', 'lib/workspace-approvals.mjs',
     'icon.svg', 'assets/registry.json', 'assets/avatar/lauren-tan-original.gif', 'LICENSE', 'NOTICE', 'LICENSES/pstack-MIT.txt',
     'locale/en.json', 'locale/zh.json', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
     assert.ok(paths.has(required), `missing package file: ${required}`)

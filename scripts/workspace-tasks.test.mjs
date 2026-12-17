@@ -2860,10 +2860,12 @@ test('Full isolates the user message, combines matching questions and keeps the 
   assert.ok(resumed.every(task => task.status === 'running'))
 })
 
-test('Full task center API binds approvals to a session and rejects cross-site or obsolete requests', async t => {
+test('Full approvals use native DSH answers and reject task center decision injection', async t => {
   const f = await fullFixture(t), mounts = []
   f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
   registerConfigRoute(f.ctx, f.settings, undefined, undefined, f.tasks)
+  const asked = deferred(), reply = deferred()
+  f.services.userQuestions = { ask(request) { asked.resolve(request); return reply.promise } }
   const a = await f.start('approval UI')
   await f.work(a, { action: 'upgrade', question: 'Request /pstack' })
   f.stop(a)
@@ -2881,26 +2883,105 @@ test('Full task center API binds approvals to a session and rejects cross-site o
   const headers = { 'x-pstack-action': 'task-center' }
   assert.equal((await request(body)).status, 403)
   assert.equal((await request(body, { ...headers, 'sec-fetch-site': 'cross-site' })).status, 403)
-  assert.equal((await request({ ...body, session: a.sessionId }, headers)).status, 409)
-  assert.equal((await request({ ...body, revision: 0 }, headers)).status, 409)
-  assert.equal((await request(body, headers)).status, 200)
   assert.equal((await request(body, headers)).status, 409)
-  const worker = await f.started((await f.view()).goals[0].tasks[0])
+  assert.equal((await request({ ...body, action: 'delegate' }, headers)).status, 409)
+  assert.equal((await request({ ...body, action: 'reopen', revision: 0 }, headers)).status, 409)
+  const { agent, questions: [item] } = await asked.promise
+  assert.equal(agent, f.root)
+  assert.equal(item.intent.kind, 'approval')
+  assert.match(item.detail, /Request \/pstack/)
+  assert.match(item.detail, /Standard/)
+  assert.equal(group.tasks[0].mode, 'lite')
+  const next = await f.start('new work during pending approval')
+  assert.equal(next.status, 'running')
+  reply.resolve({ answers: [{ id: item.id, selected: [item.intent.approve] }] })
+  const worker = await waitForFull(f, group => group.tasks[0].status === 'running' && group.tasks[0])
   assert.equal(worker.mode, 'standard')
+  assert.equal((await f.view()).goals[0].approvals[0].actor, 'user')
+})
+
+async function waitForFull(f, select) {
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    const result = select((await f.view()).goals[0])
+    if (result) return result
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.fail('Background transition timed out')
+}
+
+test('Full native approval dismissal, redisplay and stale answers never grant access', async t => {
+  const f = await fullFixture(t)
+  const prompts = [], reply = deferred()
+  f.services.userQuestions = { ask(request) {
+    prompts.push(request)
+    const [item] = request.questions
+    if (prompts.length === 1) return { answers: [{ id: item.id, selected: [], custom: 'approve' }] }
+    return reply.promise
+  } }
+  const task = await f.start('approval dismissal')
+  await f.work(task, { action: 'upgrade', question: 'Need review' })
+  f.stop(task)
+  await f.sync()
+  const a = await waitForFull(f, g => g.approvals[0].dismissed && g.approvals[0])
+  await f.sync()
+  assert.equal(prompts.length, 1)
+  assert.equal(a.status, 'pending')
+  await f.tasks.full.centerControl('root', { action: 'reopen', goalId: task.goalId, approvalId: a.id })
+  await waitForFull(f, () => prompts.length === 2)
+  await f.control(task.goalId, { action: 'cancel-goal' })
+  assert.ok(prompts[1].signal.aborted)
+  const [item] = prompts[1].questions
+  reply.resolve({ answers: [{ id: item.id, selected: [item.intent.approve] }] })
+  await f.sync()
+  const group = (await f.view()).goals[0]
+  assert.equal(group.tasks[0].mode, 'lite')
+  assert.equal(group.approvals[0].status, 'cancelled')
+})
+
+test('Full native questions accept custom text, explicit delegation and user-only upgrades', async t => {
+  const f = await fullFixture(t)
+  let index = 0
+  f.services.userQuestions = { ask({ questions: [item] }) {
+    const choices = [{ selected: [], custom: 'XML' }, { selected: [item.options.at(-1).label] },
+      { selected: [item.intent?.reject] }]
+    return { answers: [{ id: item.id, ...choices[index++] }] }
+  } }
+  const task = await f.start('ordinary questions')
+  const ask = async (question, action = 'question') => {
+    await f.work(task, { action, question })
+    f.stop(task)
+    await f.sync()
+  }
+  await ask('Format?')
+  await waitForFull(f, g => g.tasks[0].status === 'running' && g.approvals[0].answer === 'XML')
+  await ask('Who decides?')
+  const approval = await waitForFull(f, g => g.delegate && g.approvals[1])
+  assert.equal(approval.authority, 'parent')
+  await f.control(task.goalId, { action: 'decide', approvalId: approval.id, answer: 'parent' })
+  await waitForFull(f, g => g.tasks[0].status === 'running')
+  await ask('Review?', 'upgrade')
+  const worker = await waitForFull(f, g => g.approvals[2]?.status === 'rejected' && g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(worker.mode, 'lite')
+})
+
+test('Full stop-all uses native confirmation and excludes later arrivals', async t => {
+  const f = await fullFixture(t)
+  const asked = deferred(), reply = deferred()
+  f.services.userQuestions = { ask(request) { asked.resolve(request); return reply.promise } }
+  const original = await f.start('before')
+  const stopping = f.tasks.full.centerControl('root', { action: 'stop-all' })
+  const { questions: [item] } = await asked.promise
+  const next = await f.start('after')
+  reply.resolve({ answers: [{ id: item.id, selected: [item.intent.approve] }] })
+  assert.deepEqual((await stopping).stopped, [original.goalId])
+  assert.equal(f.states.get(next.sessionId).running, true)
 })
 
 test('Full background workers reach acceptance without parent polling or a new user turn', { timeout: 10000 }, async t => {
   const f = await fullFixture(t)
   // Only observe the passive UI projection. No list, get, wait or sync operation.
-  async function observe(select) {
-    const deadline = Date.now() + 4000
-    while (Date.now() < deadline) {
-      const result = select((await f.view()).goals[0])
-      if (result) return result
-      await new Promise(resolve => setTimeout(resolve, 20))
-    }
-    assert.fail('Background transition timed out')
-  }
+  const observe = select => waitForFull(f, select)
   await f.dispatch('integrated', { tasks: [taskArgs, taskArgs] })
   const workers = await observe(g => g.tasks.every(row => row.status === 'running') && g.tasks)
   const end = task => {

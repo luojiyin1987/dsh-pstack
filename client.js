@@ -1077,19 +1077,10 @@ window.__ModuleLoader__.load({
         style: { ...S.field, width: '100%', marginTop: 6 }, value: draft[id] || '',
         onChange: e => setDraft({ ...draft, [id]: e.target.value }) })
       function question(goal, a) {
-        const decide = answer => act(goal, 'decide', { approvalId: a.id, answer })
-        const upgrade = a.kind === 'upgrade'
-        return h('div', { key: a.id, style: { padding: 9, background: '#b8871720', borderRadius: 8, marginTop: 6 } },
-          h('strong', null, a.taskIds.join(' · '), upgrade ? ' 申请开启 /pstack' : ' 请求决策'),
-          h('div', null, a.question),
-          upgrade ? h('div', null, '开启 Standard 工程流程、多模型协作和独立评审，可能增加 Token 消耗。',
-            button('允许开启 /pstack', () => decide('approve'), true), button('保持 Lite', () => decide('reject')),
-            button('取消任务', () => act(goal, 'cancel', { taskId: a.taskIds[0] }))) :
-            h('div', null, ...a.choices.map(c => button(c, () => decide(c))), input(a.id, '自定义答复'),
-              button('提交答复', () => decide(draft[a.id])),
-              a.authority === 'parent' ? ' 已交父会话处理' : h('span', null,
-                button('交给父会话', () => act(goal, 'delegate', { approvalId: a.id })),
-                button('本需求后续问题也委托', () => act(goal, 'delegate', { approvalId: a.id, future: true })))))
+        return h('div', { key: a.id, style: { ...S.muted, marginTop: 6 } },
+          a.taskIds.join(' · '), ' · ', a.authority === 'parent' ? '等待父会话协调' :
+            a.dismissed ? button('重新打开 DSH 审批', () => act(goal, 'reopen', { approvalId: a.id })) :
+              a.kind === 'upgrade' ? '等待 DSH 审批开启 /pstack' : '等待在 DSH 中答复')
       }
       function row(goal, t) {
         const action = name => act(goal, name, { taskId: t.id })
@@ -1113,7 +1104,7 @@ window.__ModuleLoader__.load({
       return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
         h('strong', null, '任务与审批中心 · ' + goals.length),
         goals.some(g => g.tasks.some(t => !['failed','completed','cancelled'].includes(t.status))) &&
-          button('停止全部后台需求', () => { if (window.confirm('停止本会话下的所有后台需求？已写入的修改将保留。')) act({}, 'stop-all', {}) }),
+          button('停止全部后台需求', () => act({}, 'stop-all', {})),
         h('div', null, ...Object.entries({ all: '全部', approval: '审批', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
         error && h('div', { role: 'alert', style: { color: '#da7755' } }, error),
@@ -1131,6 +1122,15 @@ window.__ModuleLoader__.load({
                 ...g.tasks.filter(t => t.revision === g.revision && !t.retriedBy && t.role !== 'acceptance').map(t =>
                   button('更新 ' + t.id, () => act(g, 'revise', { prompt: draft[g.id], taskIds: [t.id] }))),
                 !['verified','cancelled'].includes(g.status) && button('取消整个需求', () => act(g, 'cancel-goal', {})))))))
+    }
+
+    function PstackApproval({ matched: { pending, item }, renderFactorySlot }) {
+      const answer = label => pending.answer({ answers: [{ id: item.id, selected: [label] }] })
+      return renderFactorySlot('conversation.approval.card', {
+        requestKey: pending.key, title: item.question, description: item.detail, allowLabel: item.intent.approve,
+        canAnswer: () => pending.snapshot().channel !== 'none' && !pending.snapshot().closed,
+        onAllow: () => answer(item.intent.approve), onReject: () => answer(item.intent.reject),
+      })
     }
 
     function ModeMark(props) {
@@ -2360,6 +2360,15 @@ window.__ModuleLoader__.load({
           { name: 'plugins.bundle.config', key: bundle, inject: () => ({}) },
           SettingsCard)
       }
+      // Route only our own typed permission requests to DSH's shared card.
+      seat('conversation.composer', {
+        name: 'conversation.composer', priority: -1,
+        select: ({ pendingInteraction: pending }) => {
+          if (pending?.kind !== 'question' || pending.questions?.length !== 1) return null
+          const item = pending.questions[0]
+          return item.intent?.kind === 'approval' && item.id.startsWith('pstack-approval-') ? { pending, item } : null
+        },
+      }, PstackApproval)
       // First cell of the composer tool row: the round mark sits at the very
       // left of the input, where the eye already is while typing.
       seat('conversation.input.left',

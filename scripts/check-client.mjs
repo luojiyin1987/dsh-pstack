@@ -928,14 +928,24 @@ if (card !== undefined) {
   }
   center()
   await instance.settle()
-  const allow = center().find(node => node.children.includes('允许开启 /pstack'))
-  if (!allow) failures.push('no actionable upgrade request in task center')
-  else {
-    await allow.props.onClick()
-    const decision = host.lastDecision
-    if (decision.session !== props.sessionId || decision.revision !== 2 || decision.goalId !== 'G-1' ||
-        decision.approvalId !== 'question' || decision.answer !== 'approve' || decision.via !== 'task-center') failures.push('invalid task center decision')
+  if (center().some(node => node.children.includes('允许开启 /pstack') || node.children.includes('保持 Lite'))) {
+    failures.push('task center duplicates native approval controls')
   }
+  const card = instance.registrations.find(row => row.spec.name === 'conversation.composer')
+  let answer
+  const item = { id: 'pstack-approval-demo', question: 'Approval', detail: 'Details',
+    intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' } }
+  const pending = { key: 'question', kind: 'question', questions: [item],
+    snapshot: () => ({ channel: 'live', closed: false }), answer: async value => { answer = value.answers[0] } }
+  const matched = card.spec.select({ pendingInteraction: pending })
+  if (!matched || card.spec.select({ pendingInteraction: { ...pending, questions: [{ ...item, id: 'another-plugin' }] } }) ||
+    card.spec.select({ pendingInteraction: { ...pending, questions: [{ ...item, intent: undefined }] } })) failures.push('incorrect approval routing')
+  const native = card.component({ matched, renderFactorySlot: (slot, input) => ({ slot, ...input }) })
+  if (native.slot !== 'conversation.approval.card' || !native.canAnswer()) failures.push('missing DSH approval card')
+  await native.onAllow()
+  if (answer.id !== item.id || answer.selected[0] !== item.intent.approve) failures.push('incorrect approval answer')
+  await native.onReject()
+  if (answer.id !== item.id || answer.selected[0] !== item.intent.reject) failures.push('incorrect rejection answer')
   for (const cause of ['busy', 'participants', 'host']) {
     props.useSessionStatus = () => cause === 'busy' ? 'running' : 'idle'
     host.execution = { participants: cause === 'participants' ? [{ id: 'worker' }] : [] }
