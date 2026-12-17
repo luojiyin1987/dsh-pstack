@@ -8,31 +8,33 @@ Read in order: [install](#install) → [enter and exit](#entry-consent-and-exit)
 
 ## Install
 
-### Install from GitHub
+### Install from npm
 
-Open **Plugins → Add plugin** in Harness and enter:
+Open **Plugins → Add plugin** in Harness and enter the npm package name and version.
 
 ```text
-github:zzalancelot/dsh-pstack#main
+ds-harness-pstack@0.70.0
 ```
 
 Confirm installation, enable the plugin and restart if prompted. Configure models and workflow options on the **Plugins → DSH pstack** detail page. Installation does not configure model credentials.
 
-The address above is the default project repository. The npm package named `dsh-pstack` points to another repository; use this GitHub source. CI produces `.tgz` artifacts without publishing to npm.
+The official npm package is [ds-harness-pstack](https://www.npmjs.com/package/ds-harness-pstack). The shorter name `dsh-pstack` belongs to a different package.
 
 ### CLI installation
 
-Use the official `dsh` launcher supplied by the intended Desktop installation:
+Open Desktop once to initialize its profile, then fully quit the app. Use the `dsh` launcher supplied by that Desktop installation to add the npm package to the Desktop profile.
 
 ```sh
-dsh plugin --profile desktop add -w github:zzalancelot/dsh-pstack#main
+dsh plugin --profile desktop add -w ds-harness-pstack@0.70.0
 ```
 
 For a standalone Web Host, use its own `dsh`, `DSH_HOME` and profile, replacing `desktop` with the actual name (usually `web`). A separate global CLI cannot manage Desktop's reserved `desktop` profile in place of its launcher.
 
-### Local development and updates
+### Updates and local development
 
-Install a local checkout using the same launcher:
+To upgrade, repeat the installation in the same profile with the desired published version after `@`. Restart Harness if prompted.
+
+For local development, use the same launcher with an absolute path to the checkout.
 
 ```sh
 dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
@@ -40,7 +42,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 You can also pass a built `.tgz` file. See [development](DEVELOPMENT.md#npm-packaging-and-ci) for building and validating archives.
 
-To update a GitHub installation, rerun the GitHub installation command. After local edits, reinstall the local path and restart if prompted; refreshing the page alone may not load new code. Adding a plugin row by hand does not install the package.
+After local edits, reinstall the local path and restart if prompted. Refreshing the page alone may leave old code running.
 
 ## Entry, consent and exit
 

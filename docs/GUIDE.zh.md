@@ -8,31 +8,33 @@ DSH pstack 是 DeepSeek Harness 的任务流程与多模型协作插件。它将
 
 ## 安装
 
-### 从 GitHub 安装
+### 从 npm 安装
 
-在 Harness 的 **插件 → 添加插件** 中输入：
+在 Harness 的 **插件 → 添加插件** 中输入以下 npm 包名和版本号。
 
 ```text
-github:zzalancelot/dsh-pstack#main
+ds-harness-pstack@0.70.0
 ```
 
 确认安装并启用，按宿主提示重启。在 **插件 → DSH pstack** 详情页配置模型与工作流程。安装不会配置模型凭据。
 
-上述地址是项目默认仓库。npm 上的 `dsh-pstack` 同名包指向其他仓库，请使用这里的 GitHub 来源。CI 生成 `.tgz` 产物，不自动发布 npm。
+本项目在 npm 上的包名是 [ds-harness-pstack](https://www.npmjs.com/package/ds-harness-pstack)。名称较短的 `dsh-pstack` 是另一个包。
 
 ### 命令行安装
 
-使用对应 Desktop 安装提供的官方 `dsh` 启动器执行：
+首次使用时先打开一次 Desktop 完成初始化，然后完全退出应用。使用该 Desktop 自带的 `dsh` 启动器，将 npm 包安装到桌面端的配置中。
 
 ```sh
-dsh plugin --profile desktop add -w github:zzalancelot/dsh-pstack#main
+dsh plugin --profile desktop add -w ds-harness-pstack@0.70.0
 ```
 
 独立 Web Host 使用它自己的 `dsh`、`DSH_HOME` 和 profile，将 `desktop` 改为实际使用的名称（通常为 `web`）。普通全局 CLI 不能代替 Desktop 启动器管理其保留的 `desktop` profile。
 
-### 本地开发与更新
+### 更新与本地开发
 
-用同一启动器安装本地源码目录：
+升级时，将 `@` 后的版本号改为目标版本，在同一配置中重新安装，按提示重启 Harness。目标版本需要已发布到 npm。
+
+本地开发时，可用同一启动器安装源码目录的绝对路径。
 
 ```sh
 dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
@@ -40,7 +42,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 也可将路径替换为构建出的 `.tgz` 文件。构建与安装包校验见[开发说明](DEVELOPMENT.md#npm-packaging-and-ci)。
 
-更新 GitHub 安装时重新执行相同的 GitHub 安装命令；更新本地代码后重新安装对应路径，按宿主提示重启。仅刷新页面不能保证载入新代码。不要通过手写插件行替代包安装。
+修改本地代码后，重新安装对应路径，按宿主提示重启。仅刷新页面可能仍会运行旧代码。
 
 ## 进入、授权与退出
 

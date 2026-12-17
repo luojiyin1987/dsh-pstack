@@ -70,7 +70,7 @@ Review-evidence test repositories disable inherited system/global Git configurat
 
 CI does not publish to npm and needs no npm token. Native-host integration tests remain explicitly skipped without `DSH_HOST_MODULE_ROOT`; use the separate [native test procedure](COMPATIBILITY.md#native-test-command) for that evidence. A passing CI run does not establish desktop or mobile acceptance.
 
-For a registry release, first complete the checks above and confirm the intended version and npm account/package permissions, then publish the verified archive with `npm publish ./artifacts/dsh-pstack-<version>.tgz --access public`. Publishing an archive does not rerun the source checks. Source-directory `npm publish` also runs `prepublishOnly` (full checks and decision-audit tests) and `prepack`. Neither path is triggered by this CI workflow.
+For a registry release, update the pinned `ds-harness-pstack@<version>` examples in both READMEs and both user guides alongside the package metadata. The separate Publish workflow (`.github/workflows/publish.yml`) runs on a pushed `v<version>` tag. It checks that the tag matches the package version, publishes to npm with provenance and verifies that the registry serves that version. A push to `main` alone runs CI without publishing.
 
 Command semantics follow the [npm pack documentation](https://docs.npmjs.com/cli/v11/commands/npm-pack/) and [GitHub's Node.js CI guide](https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs).
 
