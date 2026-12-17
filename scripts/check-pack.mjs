@@ -2,9 +2,10 @@
 /** Pack the real artifact, install it without the checkout, then load every skill. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -19,11 +20,22 @@ try {
   // npm versions mix lifecycle stdout into --json. Run the same prepack hook
   // explicitly, then suppress its duplicate execution while collecting the report.
   process.stdout.write(run(npm, ['run', 'prepack'], root))
-  const report = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', destination], root))
-  assert.equal(report.length, 1)
-  const packed = report[0]
+  // Some bundled runtimes expose pnpm through a command named npm. Probe the
+  // actual pack command, which can differ from the parent script launcher.
+  const pnpm = /Usage:\s+pnpm pack/i.test(run(npm, ['pack', '--help'], root))
+  const report = JSON.parse(run(npm, ['pack', pnpm ? '--config.ignore-scripts=true' : '--ignore-scripts',
+    '--json', '--pack-destination', destination], root))
+  if (!pnpm) assert.equal(report.length, 1)
+  const packed = pnpm ? report : report[0]
+  packed.filename = basename(packed.filename)
+  const tarball = join(destination, packed.filename)
+  const bytes = await readFile(tarball)
+  const integrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+  if (pnpm) Object.assign(packed, { size: bytes.length, entryCount: packed.files.length, integrity })
+  else assert.equal(packed.integrity, integrity, 'packed artifact integrity mismatch')
   const paths = new Set(packed.files.map(file => file.path))
   for (const required of ['index.js', 'client.js', 'dsh-plugin.json', 'cordis.patch.yml',
+    'lib/workspace-full.mjs', 'lib/workspace-goals.mjs', 'lib/workspace-checks.mjs',
     'icon.svg', 'assets/registry.json', 'assets/avatar/lauren-tan-original.gif', 'LICENSE', 'NOTICE', 'LICENSES/pstack-MIT.txt',
     'locale/en.json', 'locale/zh.json', 'docs/GUIDE.md', 'docs/GUIDE.zh.md']) {
     assert.ok(paths.has(required), `missing package file: ${required}`)
@@ -32,14 +44,18 @@ try {
     assert.ok(!/(^|\/)(node_modules|\.git|\.github|\.audit|\.pstack|artifacts)(\/|$)/.test(path), `unexpected packaged directory: ${path}`)
     assert.ok(!/(^|\/)(\.env(?:\..*)?|\.npmrc|\.DS_Store)$/.test(path), `unexpected local file: ${path}`)
   }
-  const tarball = join(destination, packed.filename)
   await writeFile(join(temporary, 'package.json'), '{"private":true,"type":"module"}\n')
-  run(npm, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', tarball], temporary)
+  const install = pnpm
+    ? ['add', '--offline', '--ignore-scripts', '--store-dir', join(temporary, 'store'), tarball]
+    : ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', tarball]
+  run(npm, install, temporary)
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   const installed = join(temporary, 'node_modules', pkg.name)
   for (const script of ['check-assets.mjs', 'check-links.mjs', 'check-client.mjs']) {
     process.stdout.write(run(process.execPath, [join(installed, 'scripts', script)], temporary))
   }
+  process.stdout.write(run(process.execPath, ['--test', '--test-name-pattern=^Full ',
+    join(installed, 'scripts/workspace-tasks.test.mjs')], temporary))
   await writeFile(join(temporary, 'smoke.mjs'), `
     import assert from 'node:assert/strict';
     import { readFile, access } from 'node:fs/promises';

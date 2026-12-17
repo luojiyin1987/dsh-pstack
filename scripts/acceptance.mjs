@@ -201,12 +201,19 @@ try {
   const ended = await todoAction('end')
   assert.equal(ended.todos.filter(item => item.status === 'in_progress').length, 0)
   assert.equal(ended.todos.filter(item => item.status === 'pending').length, 8)
-  // Exit plugin settings and open the uniquely named native sidebar entry.
-  await page.call('Page.reload')
-  await until(() => evaluate(`!!document.querySelector('[role="tree"]') || document.body.innerText.includes('未分组')`))
-  await evaluate(`(()=>{const e=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&e.textContent==='未分组');e?.click();return true})()`)
-  await until(() => evaluate(`document.body.innerText.includes('PSTACK todo lifecycle acceptance')`))
-  await evaluate(`(()=>{const e=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&e.textContent==='PSTACK todo lifecycle acceptance');if(!e)throw new Error('Todo fixture sidebar entry missing');e.click();return true})()`)
+  // The sidebar may paint an empty tree before its groups. Wait for the
+  // requested row or its group, without collapsing an already visible row.
+  const openFixture = async title => {
+    const previous = await evaluate('performance.timeOrigin')
+    await page.call('Page.reload')
+    const leaf = text => `[...document.querySelectorAll('*')].find(e=>!e.children.length && e.textContent===${JSON.stringify(text)})`
+    const row = leaf(title), group = leaf('未分组')
+    await until(() => evaluate(`performance.timeOrigin !== ${previous} && !!(${row} || ${group})`))
+    await evaluate(`(()=>{const group=${group}; if (!(${row}) && group?.closest('[aria-expanded]')?.getAttribute('aria-expanded') !== 'true') group?.click();return true})()`)
+    await until(() => evaluate(`!!(${row})`))
+    await evaluate(`(${row}).click()`)
+  }
+  await openFixture('PSTACK todo lifecycle acceptance')
   await until(() => evaluate(`document.querySelector('[data-pstack-todo-plan]')?.innerText.includes('本轮已结束 · 8 项计划未完成')`))
   assert.equal(await evaluate(`document.querySelectorAll('[data-testid="todo-panel"]').length`), 1)
   await evaluate(`document.querySelector('[data-pstack-todo-header]').click()`)
@@ -237,10 +244,7 @@ try {
   await until(() => evaluate(`!${center} && ${toggle}?.getAttribute("aria-checked") === 'false'`))
   record('The native composer opens the Full task center, reads the authenticated goal store and returns to Standard')
   const restored = await todoAction('restore-full')
-  await page.call('Page.reload')
-  const sidebar = `[...document.querySelectorAll('*')].find(e => !e.children.length && e.textContent === 'PSTACK Full acceptance')`
-  await until(() => evaluate(`!!(${sidebar})`))
-  await evaluate(`(${sidebar}).click()`)
+  await openFixture('PSTACK Full acceptance')
   await until(() => evaluate(`${trigger}?.textContent.includes('待审批 1')`))
   await evaluate(`${trigger}.click()`)
   await until(() => evaluate(`${center}?.innerText.includes('申请开启 /pstack')`))
@@ -256,7 +260,12 @@ try {
   await writeFile(join(output, 'native-pipeline.log'), native.stdout + native.stderr)
   record('Installed native pipeline verifies binding, quota, human confirmation and task exit with deterministic children')
   report.status = 'PASS'
-} catch (error) { report.status = 'FAIL'; report.error = error.message; process.exitCode = 1; console.error(error.stack) }
+} catch (error) {
+  report.status = 'FAIL'; report.error = error.message; process.exitCode = 1
+  console.error(error.stack)
+  if (page) await page.call('Page.captureScreenshot', { format: 'png' })
+    .then(shot => writeFile(join(output, 'failure.png'), Buffer.from(shot.data, 'base64'))).catch(() => {})
+}
 finally {
   if (browser && contextId) await browser.call('Target.disposeBrowserContext', { browserContextId: contextId }).catch(() => {})
   page?.close(); browser?.close()

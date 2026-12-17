@@ -69,6 +69,7 @@ What this bundle contains, and how faithfully each file behaves on DeepSeek Harn
 | [`make-bot-ui/SKILL.md`](../skills/make-bot-ui/SKILL.md) | as-is | Tailscale and the webhook handoff are generic. No Cursor primitive is involved. |
 | [`no-comments/SKILL.md`](../skills/no-comments/SKILL.md) | as-is | One spawn mention naming Comment Sicko, which ships at `assets/agents/comment-sicko.md`. |
 | [`no-prose/SKILL.md`](../skills/no-prose/SKILL.md) | as-is | No Cursor-specific instruction. |
+| [`pill/SKILL.md`](../skills/pill/SKILL.md) | as-is | No Cursor-specific instruction. |
 | [`poteto-help/SKILL.md`](../skills/poteto-help/SKILL.md) | substitute | The menu of playbooks and skills is rewritten to this bundle; Cursor-only entries (`/deslop`, `control-cli`) are removed rather than advertised. |
 | [`poteto-help/references/prompting.md`](../skills/poteto-help/references/prompting.md) | as-is | No Cursor-specific instruction. |
 | [`poteto-help/references/recipes.md`](../skills/poteto-help/references/recipes.md) | as-is | No Cursor-specific instruction. |
@@ -174,9 +175,9 @@ What this bundle contains, and how faithfully each file behaves on DeepSeek Harn
 
 ## Totals
 
-- as-is: 96
+- as-is: 97
 - rewritten: 14
 - substitute: 14
 - preserved (not wired): 11
 
-61 skills are registered from this tree (0 model-invocable).
+62 skills are registered from this tree (0 model-invocable).
