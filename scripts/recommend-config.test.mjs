@@ -44,7 +44,7 @@ test('recommendation prompt includes every configured route, capability and loca
   for (const route of ['vendor/code', 'other/pro', 'broken/model']) assert.ok(prompt.includes(route))
   assert.ok(prompt.includes('UNAVAILABLE: missing credential'))
   assert.ok(prompt.includes('cli:codex') && prompt.includes('independentReview=yes'))
-  assert.ok(prompt.includes('cli:cursor') && prompt.includes('independentReview=no'))
+  assert.ok(prompt.includes('cli:cursor') && prompt.includes('independentReview=yes'))
   assert.ok(prompt.includes('efforts=low,high'))
   assert.ok(prompt.includes('不能写进 models 或 pools'))
 })
@@ -80,7 +80,8 @@ test('recommendation rejects invented routes, unsupported efforts and CLI pool c
     /unavailable route/)
   assert.throws(() => validateRecommendation({ ...plan, pools: { ...plan.pools, strong: 'vendor/code@max' } }, rows, clis),
     /unsupported effort/)
-  assert.throws(() => validateRecommendation({ ...plan, verificationCli: 'cursor' }, rows, clis),
+  assert.equal(validateRecommendation({ ...plan, verificationCli: 'cursor' }, rows, clis).verificationCli, 'cursor')
+  assert.throws(() => validateRecommendation({ ...plan, verificationCli: 'kimi' }, rows, clis),
     /unavailable or unsupported/)
   assert.throws(() => validateRecommendation({ ...plan, verificationCli: 'codex' }, rows, []),
     /unavailable or unsupported/)

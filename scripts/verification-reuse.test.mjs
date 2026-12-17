@@ -243,6 +243,109 @@ test('a receipt records a platform-independent evidence path', async t => {
   assert.equal((await f.verify()).reused, true)
 })
 
+test('aborting during a cache-hit read cannot hand back a cached verdict', async t => {
+  const f = await fixture(t)
+  const fresh = await f.verify()
+  assert.equal(fresh.reused, false)
+  assert.equal(fresh.verdict, 'PASS')
+
+  let releaseRead, reads = 0
+  const gate = new Promise(resolve => { releaseRead = resolve })
+  f.options.readCache = async path => { reads++; await gate; return readFile(path, 'utf8') }
+
+  const controller = new AbortController()
+  const pending = verifyProject(f.settings, f.cwd, 'review source', controller.signal, f.options)
+  for (let attempt = 0; attempt < 200 && reads === 0; attempt++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(reads, 1, 'the cache read must be in flight before the abort')
+  controller.abort(new Error('caller cancelled'))
+  releaseRead()
+  const result = await pending
+  assert.equal(result.verdict, 'BLOCKED', JSON.stringify(result))
+  assert.match(result.summary, /已取消/)
+  assert.equal(result.reused, false)
+  assert.equal(f.count(), 1, 'a cancelled cache hit must not spawn a fresh reviewer')
+})
+
+test('an abort during cache-hit log preparation records no reuse row and returns BLOCKED', async t => {
+  const f = await fixture(t)
+  const fresh = await f.verify()
+  assert.equal(fresh.reused, false)
+  assert.equal(fresh.verdict, 'PASS')
+  const decisionLog = join(f.cwd, 'decisions.tsv')
+  const before = await readFile(decisionLog, 'utf8')
+  const entriesBefore = await readdir(join(f.cwd, '.pstack', 'verification-cache'))
+
+  const controller = new AbortController()
+  let finalized = false
+  // The reuse finalization seam runs after the decision-log path validation, mkdir and
+  // header creation, immediately before the terminal signal check. Aborting here is the
+  // deterministic analogue of an abort landing during recordReview's async mkdir: the old
+  // code appended the PASS reuse row before its post-check, leaving a PASS row beside a
+  // BLOCKED result with a different id.
+  f.options.beforeReuseFinalize = async () => {
+    finalized = true
+    controller.abort(new Error('caller cancelled'))
+  }
+  const result = await verifyProject(f.settings, f.cwd, 'review source', controller.signal, f.options)
+  assert.equal(finalized, true, 'the reuse finalization seam must run before the reuse row is locked in')
+  assert.equal(result.verdict, 'BLOCKED', JSON.stringify(result))
+  assert.match(result.summary, /已取消/)
+  assert.equal(result.reused, false)
+  // A cancelled cache hit must not append a PASS/ISSUES reuse row: the decision log is
+  // byte-identical to its pre-call state, keeping evidence, decision and result consistent.
+  assert.equal(await readFile(decisionLog, 'utf8'), before)
+  assert.deepEqual(await readdir(join(f.cwd, '.pstack', 'verification-cache')), entriesBefore)
+  assert.equal(f.count(), 1, 'a cancelled cache hit must not spawn a fresh reviewer')
+})
+
+test('an abort after the reviewer exits cannot cache or return PASS', async t => {
+  const f = await fixture(t)
+  const controller = new AbortController()
+  const real = f.options.runReviewer
+  f.options.runReviewer = async (...args) => {
+    const run = await real(...args)
+    // The reviewer has already exited and dropped its abort listener, so this abort lands
+    // after `close` but before the receipt/fingerprint/cache writes finish.
+    controller.abort(new Error('caller cancelled'))
+    return run
+  }
+  const result = await verifyProject(f.settings, f.cwd, 'review source', controller.signal, f.options)
+  assert.equal(result.verdict, 'BLOCKED', JSON.stringify(result))
+  assert.match(result.summary, /已取消/)
+  assert.equal(result.reused, false)
+  const entries = await readdir(join(f.cwd, '.pstack', 'verification-cache')).catch(() => [])
+  assert.deepEqual(entries, [], 'a cancelled review must not be cached')
+})
+
+test('an abort during the final receipt/decision/cache persistence phase cannot cache or return PASS', async t => {
+  const f = await fixture(t)
+  const controller = new AbortController()
+  let finalized = false
+  // The finalization seam runs after the reviewer exited and all preparation (receipt and
+  // cache directories, decision-log header, cache secret) is done, immediately before the
+  // terminal signal check. Aborting here is the deterministic analogue of the old
+  // post-snapshot window where receipt/cache writes could still turn cancellation into PASS.
+  f.options.beforeFinalize = async () => {
+    finalized = true
+    controller.abort(new Error('caller cancelled'))
+  }
+  const result = await verifyProject(f.settings, f.cwd, 'review source', controller.signal, f.options)
+  assert.equal(finalized, true, 'the finalization seam must run before the verdict is locked in')
+  assert.equal(result.verdict, 'BLOCKED', JSON.stringify(result))
+  assert.match(result.summary, /已取消/)
+  assert.equal(result.reused, false)
+  // The persisted receipt must agree with the returned verdict on BLOCKED.
+  const receipt = JSON.parse(await readFile(join(f.cwd, result.evidence), 'utf8'))
+  assert.equal(receipt.verdict, 'BLOCKED')
+  assert.equal(receipt.id, result.id)
+  assert.equal(receipt.summary, result.summary)
+  // The decision log must record BLOCKED for this verification, never a PASS row.
+  assert.match(await readFile(join(f.cwd, 'decisions.tsv'), 'utf8'), new RegExp(`BLOCKED: reviewer=cli:codex verification=${result.id}`))
+  // No cache entry may exist for a cancelled review.
+  const entries = await readdir(join(f.cwd, '.pstack', 'verification-cache')).catch(() => [])
+  assert.deepEqual(entries, [], 'a cancelled review must not be cached')
+})
+
 async function latestCacheKey(cwd) {
   const { readdir } = await import('node:fs/promises')
   const files = await readdir(join(cwd, '.pstack', 'verification-cache'))

@@ -17,8 +17,9 @@ async function fixture(t) {
 
 test('new CLI checks require a successful bounded startup and distinguish review adapter support', async t => {
   const { path, cwd } = await fixture(t)
-  const settings = { cliPaths: { codex: path, custom: path } }
+  const settings = { cliPaths: { codex: path, cursor: path, custom: path } }
   assert.deepEqual(await checkCli(settings, 'codex'), { id: 'codex', path, available: true, reviewSupported: true })
+  assert.deepEqual(await checkCli(settings, 'cursor'), { id: 'cursor', path, available: true, reviewSupported: true })
   assert.equal((await checkCli(settings, 'custom')).reviewSupported, false)
   await writeFile(path, '#!/bin/sh\necho private-token >&2\nexit 1\n')
   const failed = await checkCli(settings, 'codex')
@@ -45,6 +46,7 @@ test('single CLI endpoint checks an unsaved path without touching settings or an
     return { status, result }
   }
   assert.deepEqual((await request({ id: 'codex', path })).result, { ok: true, cli: { id: 'codex', path, available: true, reviewSupported: true } })
+  assert.deepEqual((await request({ id: 'cursor', path })).result, { ok: true, cli: { id: 'cursor', path, available: true, reviewSupported: true } })
   assert.equal((await request({ id: 'codex', path: path + '.missing' })).result.cli.available, false)
   assert.equal((await request({ id: 'codex', path: 'relative/path' })).status, 400)
   assert.equal((await request({ id: 'bad id', path })).status, 400)

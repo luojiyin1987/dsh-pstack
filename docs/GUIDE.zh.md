@@ -160,7 +160,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 评审凭据写入后，模型可以看到结论、发现、耗时和诊断事件数 `diagnostics.eventsInEvidence`。需要逐条排查时，打开 `evidence` 指向的 JSON 文件，查看 `diagnostics.recentEvents`。原生工具返回值也保留了这些事件。
 
-独立 CLI 评审超时默认 600 秒，可在设置中调整为 30–1800 秒。评审会保留脱敏的阶段、耗时、退出状态和错误类别证据；超时仍为未验证，不会自动重试或把 Key 存在当作调用成功。Codex 使用独立临时工作目录运行测试并创建临时数据，源码目录保持只读。需要修改源码的测试仍可能被阻止。
+独立 CLI 评审超时默认 600 秒，可在设置中调整为 30–1800 秒。评审会保留脱敏的阶段、耗时、退出状态和错误类别证据；超时仍为未验证，不会自动重试或把 Key 存在当作调用成功。Codex 使用独立临时工作目录运行测试并创建临时数据，源码目录保持只读。Cursor 以只读 `--mode ask`、`--sandbox enabled` 运行，通过 `--workspace` 读取源码、`TMPDIR` 指向独立 scratch；它没有 Codex 式的结构化输出开关，因此由插件解析其单一 JSON 信封并在进程内严格校验判决 schema。需要修改源码的测试仍可能被阻止。
 
 并行编码优先使用原生文件写入/编辑工具。收尾的 `writingEvidence` 会记录可归因的 Agent、模型、文件路径和前后哈希；写不同文件可以并行。写同一文件冲突、失败写入或无法识别目标的并发 Shell 写入仍保持归因未验证。
 
@@ -172,7 +172,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 多模型评审使用“核验不变量、寻找缺陷与反例”的任务说明。若上游拒绝某个子任务，保留原生错误并报告该分支未完成，不自动换词重试，也不能据此声称已完成评审。
 
-配置验证 CLI 后，`pstack_verify` 执行独立评审。目前只读适配器支持 Codex；其他 CLI 明确返回不支持。`pstack_closeout` 检查验证身份、报告、决策行及当前代码指纹。缺失、失败或过期证据为 `NOT_VERIFIED`；明确降级会被保留。未改变代码的只读任务无需付费代码评审。
+配置验证 CLI 后，`pstack_verify` 执行独立评审。目前只读适配器支持 Codex 与 Cursor；其他 CLI 明确返回不支持。Cursor 仅接受成功 JSON 信封、且其 `.result` 文本通过严格 review schema 校验的结果；`is_error`、非 success 子类型、无效 JSON、非零退出、超时、取消或源码指纹变化均保持 BLOCKED。`pstack_closeout` 检查验证身份、报告、决策行及当前代码指纹。缺失、失败或过期证据为 `NOT_VERIFIED`；明确降级会被保留。未改变代码的只读任务无需付费代码评审。
 
 ## 维护与限制
 

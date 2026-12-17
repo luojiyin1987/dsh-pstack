@@ -10,7 +10,7 @@
 | Settings and mode mark | 0.61.0 real isolated Web settings acceptance plus existing browser fixtures; scope in the acceptance record |
 | Discussion | Native conversation grouping contract; tool-panel fallback when the conversation service is absent |
 | Exit compaction | Requires optional host services; exit still works when compaction is unavailable |
-| Independent review | Codex CLI adapter; other adapters report unsupported |
+| Independent review | Codex and Cursor CLI adapters; other adapters report unsupported |
 | Persistence | Panel and audit state clear on plugin reload; original assistant history remains |
 
 The baseline below describes existing evidence, not a compatibility promise for every Harness release. Source version: [package.json](../package.json). Installation and user-facing behavior: [user guide](GUIDE.md).

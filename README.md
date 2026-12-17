@@ -7,7 +7,7 @@ DSH pstack brings Lauren Tan's pstack workflow to DeepSeek Harness. Use `/pstack
 - **Model routing.** Assign models and reasoning effort to five roles or choose from strong, medium and weak model pools. Preflight checks which routes are available.
 - **Multi-agent discussion.** See each agent's progress and conclusions side by side. You can choose a proposal before work continues. The participant limit is 1–5 per stage, with a default of 3.
 - **Multi-session work.** Run up to 8 worker sessions in parallel, with a default limit of 4. Each worker can run its own multi-agent discussion. Only the parent session schedules workers.
-- **Verification.** Research agents run read-only. Optional Codex CLI review checks the assigned module against its starting state. The parent verifies the integrated result.
+- **Verification.** Research agents run read-only. Optional Codex or Cursor CLI review checks the assigned module against its starting state. The parent verifies the integrated result.
 - **Project actions.** Put build, test or push commands in a workspace-local `pstack.actions.json`; they appear as compact shortcuts above the composer, with confirmation and captured output.
 
 ## Install

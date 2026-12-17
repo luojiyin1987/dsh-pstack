@@ -165,7 +165,7 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
       if (String(url).endsWith('/cli-check')) {
         const request = JSON.parse(options.body)
         host.cliChecks = [...(host.cliChecks ?? []), request]
-        const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' })
+        const cli = await (host.cliCheck?.(request) ?? { ...request, available: true, reviewSupported: request.id === 'codex' || request.id === 'cursor' })
         return { ok: true, json: async () => ({ ok: true, cli }) }
       }
       if (String(url).endsWith('/recommend')) {
