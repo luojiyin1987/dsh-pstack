@@ -29,7 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event_name == 'push' && github.ref_type == 'branch' && 'c9caf061a42959222a3dce4c9759ea9a83f0d44a' || github.sha }}
+          # Verify the current workflow code and tests. The historical backfill
+          # target (c9caf06) is selected only for the Release tag below.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -44,7 +46,12 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "target=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch ]]; then
+            target="c9caf061a42959222a3dce4c9759ea9a83f0d44a"
+          else
+            target="$(git rev-parse HEAD)"
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
