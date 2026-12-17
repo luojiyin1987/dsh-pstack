@@ -2070,7 +2070,7 @@ window.__ModuleLoader__.load({
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ session: sessionId, id: action.id, confirmed: action.confirm === true }),
+            body: JSON.stringify({ session: sessionId, id: action.id, confirmed: action.confirm === true, scope: action.scope ?? 'workspace' }),
           })
           const data = await response.json().catch(() => null)
           if (!response.ok || data?.ok !== true) {
@@ -2125,25 +2125,43 @@ window.__ModuleLoader__.load({
         inputActions.submit()
       }
 
-      const actionNodes = actions.map((action) => h('button', {
-        key: action.id,
-        type: 'button',
-        'data-pstack-project-action': action.id,
-        'aria-label': `${action.label}：${action.description || action.command || action.prompt || (action.kind === 'skill' ? `/${action.skill}` : '')}`,
-        title: [action.description, action.command || action.prompt || (action.kind === 'skill' ? `/${action.skill}` : '')].filter(Boolean).join('\n'),
-        disabled: busy !== '',
-        onClick: () => action.kind === 'prompt' ? sendPrompt(action)
-          : action.kind === 'skill' ? sendSkill(action)
-            : void runAction(action),
-        style: {
-          display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 12px',
-          border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 999,
-          background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2))',
-          color: 'var(--dsw-alias-label-primary)', boxShadow: 'var(--dsw-elevation-panel)',
-          font: 'inherit', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap',
-          cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
-        },
-      }, busy === action.id ? `${action.label}…` : action.label))
+      const actionNodes = actions.map((action) => {
+        const isGlobal = action.scope === 'global'
+        const execution = action.kind === 'skill' ? `/${action.skill}`
+          : action.command || action.prompt || ''
+        // Keep description and the concrete command/prompt/skill detail together:
+        // a description alone must not hide what the pill actually runs.
+        const detail = [action.description, execution].filter(Boolean).join(' · ')
+        const title = [
+          action.description,
+          execution,
+          isGlobal ? '全局动作：所有工作区共享，可被本工作区同名、同命令或同 id 的本地动作覆盖。' : '',
+        ].filter(Boolean).join('\n')
+        return h('button', {
+          key: action.id,
+          type: 'button',
+          'data-pstack-project-action': action.id,
+          'data-pstack-action-scope': isGlobal ? 'global' : 'workspace',
+          'aria-label': `${action.label}：${detail}${isGlobal ? '（全局）' : ''}`,
+          title,
+          disabled: busy !== '',
+          onClick: () => action.kind === 'prompt' ? sendPrompt(action)
+            : action.kind === 'skill' ? sendSkill(action)
+              : void runAction(action),
+          style: {
+            display: 'inline-flex', alignItems: 'center', gap: 6, height: 28, padding: '0 12px',
+            border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 999,
+            background: 'var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2))',
+            color: 'var(--dsw-alias-label-primary)', boxShadow: 'var(--dsw-elevation-panel)',
+            font: 'inherit', fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap',
+            cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
+          },
+        }, isGlobal ? h('span', {
+          'aria-hidden': true,
+          title: '全局动作',
+          style: { width: 5, height: 5, borderRadius: '50%', flexShrink: 0, background: 'var(--dsw-alias-brand-primary, #7daaff)' },
+        }) : null, busy === action.id ? `${action.label}…` : action.label)
+      })
 
       const panel = result === null ? null : h('section', {
         'data-testid': 'pstack-project-action-result',

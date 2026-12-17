@@ -433,6 +433,8 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
     const buttons = nodes(tree).filter(node => node.props?.['data-pstack-project-action'])
     check(buttons.length === 2, 'expected two action buttons')
     check(buttons.map(text).join(',').includes('打包,推送'), 'button labels missing')
+    check(buttons[0].props.title.includes('build it') && buttons[0].props.title.includes('npm run build'),
+      'button tooltip must show description and command together')
     check(!text(tree).includes('配置') && !text(tree).includes('不可用'), 'configuration issues must not render a pill')
     check(host.actionListCalls?.[0]?.url.includes('session=fixture') && host.actionListCalls[0].credentials === 'same-origin', 'action list request missing session')
     buttons[0].props.onClick()
@@ -441,7 +443,8 @@ else if (composerUsageRegistration.spec.priority !== -1) failures.push('composer
     const panel = find(tree, node => node.props?.['data-testid'] === 'pstack-project-action-result')
     check(panel !== undefined, 'result panel missing after action')
     check(text(panel).includes('打包') && text(panel).includes('完成') && text(panel).includes('build ok'), 'result panel content missing')
-    check(host.actionRuns?.length === 1 && host.actionRuns[0].id === 'build' && host.actionRuns[0].confirmed === false, 'action run request missing')
+    check(host.actionRuns?.length === 1 && host.actionRuns[0].id === 'build' && host.actionRuns[0].confirmed === false
+      && host.actionRuns[0].scope === 'workspace', 'action run request missing scope/confirmed/id')
   } catch (error) { failures.push(`project actions: ${error.stack}`) }
 }
 

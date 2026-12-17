@@ -203,7 +203,7 @@
     },
     {
       "name": "pill",
-      "description": "Create a reusable workspace pill from a label and intended usage/effect. Prefer a local command that needs no model tokens; use a prompt only when no safe local command exists.",
+      "description": "Create a reusable pill from a label and intended usage/effect, optionally scoped 全局/工作区 (default 工作区). Prefer a local command that needs no model tokens; use a prompt only when no safe local command exists.",
       "group": "skill",
       "body": "skills/pill/SKILL.md",
       "resourceBase": "skills/pill/",

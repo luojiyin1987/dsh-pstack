@@ -5,17 +5,25 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   appendProjectAction,
+  buildReplacement,
   discoverProjectSkills,
+  globalActionsPath,
   ProjectActionError,
   listProjectActions,
   parseProjectActions,
   readProjectActions,
+  readGlobalActions,
   runProjectAction,
+  upsertGlobalAction,
+  upsertProjectAction,
 } from '../lib/project-actions.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
 
 const workspace = () => mkdtemp(join(tmpdir(), 'pstack-actions-'))
+
+// Isolate the shared global store so no test reads a real ~/.dsh/pstack/actions.json.
+process.env.PSTACK_GLOBAL_ACTIONS = join(tmpdir(), `pstack-global-actions-${process.pid}.json`)
 
 test('parseProjectActions validates entries and resolves a workspace-local cwd', () => {
   const cwd = '/tmp/pstack-fixture'
@@ -274,6 +282,61 @@ test('project action routes list and execute actions through the authenticated A
 
     response = await invoke('/api/dsh-pstack/actions?session=session-1', { method: 'POST' })
     assert.equal(response.status, 405)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the run route validates an optional scope and rejects a stale scope mismatch', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  const cleanup = async () => {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'build', label: '本地构建', command: 'echo local', confirm: false },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'build', label: '全局构建', command: 'echo global', confirm: true },
+    ]))
+    const session = { id: 'session-1', header: { cwd } }
+    let handler
+    const ctx = {
+      effect() {},
+      get(name) {
+        if (name === 'webServer') return { register(spec) { handler = spec.handler; return () => {} } }
+        if (name === 'sessions') return { get: id => id === session.id ? session : undefined }
+        if (name === 'workingDirectory') return { get: () => cwd }
+        if (name === 'shell') {
+          return {
+            resolve: request => request,
+            execute: async spec => ({ result: async () => ({ exitCode: 0, stdout: { text: spec.command }, stderr: { text: '' } }) }),
+          }
+        }
+        return undefined
+      },
+    }
+    registerConfigRoute(ctx, normalizeConfig({}))
+    const invoke = async (body) => {
+      let status, payload
+      const req = { method: 'POST', url: '/api/dsh-pstack/actions/run', async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }
+      const res = { writeHead(code) { status = code }, end(bytes) { payload = JSON.parse(bytes) } }
+      await handler(req, res)
+      return { status, body: payload }
+    }
+
+    let response = await invoke({ session: 'session-1', id: 'build', confirmed: true, scope: 'bogus' })
+    assert.equal(response.status, 400)
+
+    response = await invoke({ session: 'session-1', id: 'build', confirmed: true, scope: 'global' })
+    assert.equal(response.status, 409)
+    assert.equal(response.body.code, 'SCOPE_MISMATCH')
+
+    response = await invoke({ session: 'session-1', id: 'build', scope: 'workspace' })
+    assert.equal(response.status, 200)
+    assert.equal(response.body.result.exitCode, 0)
   } finally {
     await cleanup()
   }
@@ -810,5 +873,1483 @@ test('runProjectAction rejects a discovered skill action', async () => {
     )
   } finally {
     await cleanup()
+  }
+})
+
+// ---- Global pill store -----------------------------------------------------
+
+const GLOBAL_DEFAULT = process.env.PSTACK_GLOBAL_ACTIONS
+
+async function globalStore() {
+  const dir = await mkdtemp(join(tmpdir(), 'pstack-global-store-'))
+  const file = join(dir, 'actions.json')
+  const previous = process.env.PSTACK_GLOBAL_ACTIONS
+  process.env.PSTACK_GLOBAL_ACTIONS = file
+  return {
+    dir,
+    file,
+    async restore() {
+      process.env.PSTACK_GLOBAL_ACTIONS = previous
+      await rm(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+function sessionCtx(cwd, { shell } = {}) {
+  const session = { id: 'session-1', header: { cwd } }
+  return {
+    session,
+    ctx: {
+      get(name) {
+        if (name === 'sessions') return { get: (id) => (id === session.id ? session : undefined) }
+        if (name === 'workingDirectory') return { get: () => cwd }
+        if (name === 'shell' && shell) return shell
+        return undefined
+      },
+    },
+  }
+}
+
+test('globalActionsPath honors PSTACK_GLOBAL_ACTIONS and DSH_HOME', () => {
+  const previousOverride = process.env.PSTACK_GLOBAL_ACTIONS
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.PSTACK_GLOBAL_ACTIONS = '/tmp/custom-actions.json'
+    assert.equal(globalActionsPath(), join('/tmp/custom-actions.json'))
+    delete process.env.PSTACK_GLOBAL_ACTIONS
+    process.env.DSH_HOME = '/tmp/fake-dsh'
+    assert.equal(globalActionsPath(), join('/tmp/fake-dsh', 'pstack', 'actions.json'))
+  } finally {
+    if (previousOverride === undefined) delete process.env.PSTACK_GLOBAL_ACTIONS
+    else process.env.PSTACK_GLOBAL_ACTIONS = previousOverride
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+  }
+})
+
+test('readGlobalActions treats a missing file as empty and an invalid file as issues', async () => {
+  const store = await globalStore()
+  try {
+    const empty = await readGlobalActions()
+    assert.deepEqual(empty.actions, [])
+    assert.deepEqual(empty.issues, [])
+    assert.equal(empty.file, store.file)
+
+    await writeFile(store.file, '{ not valid json')
+    const invalid = await readGlobalActions()
+    assert.deepEqual(invalid.actions, [])
+    assert.ok(invalid.issues.some((issue) => issue.includes('JSON')))
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertGlobalAction writes atomically, preserves extra fields, and upserts by label', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      note: 'keep-me',
+      actions: [
+        { id: 'g-existing', label: 'build', command: 'npm run build', confirm: false },
+      ],
+    }))
+    const first = await upsertGlobalAction({ id: 'gpill-new', label: 'test', kind: 'command', command: 'npm test', confirm: false })
+    assert.equal(first.replaced, false)
+    assert.equal(first.file, store.file)
+
+    let doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal(doc.note, 'keep-me')
+    assert.deepEqual(doc.actions.map((action) => action.id).sort(), ['g-existing', 'gpill-new'])
+
+    const second = await upsertGlobalAction({ id: 'gpill-other', label: 'build', kind: 'prompt', prompt: 'now prompt', confirm: false })
+    assert.equal(second.replaced, true)
+    assert.equal(second.id, 'g-existing')
+
+    doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal(doc.note, 'keep-me')
+    const replaced = doc.actions.find((action) => action.label === 'build')
+    assert.equal(replaced.id, 'g-existing')
+    assert.equal(replaced.kind, 'prompt')
+    assert.equal(replaced.prompt, 'now prompt')
+    assert.equal('command' in replaced, false)
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertGlobalAction enforces the global action cap but allows replacement at the cap', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({ actions:
+      Array.from({ length: 8 }, (_, index) => ({ id: `g${index}`, label: `g-${index}`, command: `echo ${index}`, confirm: false })),
+    }))
+    const replaced = await upsertGlobalAction({ id: 'gpill-x', label: 'g-3', kind: 'command', command: 'echo updated', confirm: false })
+    assert.equal(replaced.id, 'g3')
+    assert.equal(replaced.replaced, true)
+    await assert.rejects(
+      upsertGlobalAction({ id: 'gpill-y', label: 'brand-new', kind: 'command', command: 'echo new', confirm: false }),
+      (error) => error instanceof ProjectActionError && error.code === 'MAX_ACTIONS_REACHED',
+    )
+  } finally {
+    await store.restore()
+  }
+})
+
+test('listProjectActions merges global actions after local ones with a scope marker', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local', label: '本地', command: 'npm run local' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-shared', label: '共享', command: 'npm run shared' },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local', 'g-shared'])
+    assert.equal(listed.actions[0].scope, 'workspace')
+    assert.equal(listed.actions[1].scope, 'global')
+    assert.deepEqual(listed.issues, [])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a workspace pill overrides a global pill with the same label (case-insensitive)', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local', label: 'Build', command: 'npm run local:build' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-build', label: 'build', command: 'npm run build' },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a workspace pill overrides a global pill with the same command signature', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local', label: '我的构建', command: 'npm run build' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-build', label: '构建', command: 'npm run build', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a workspace command with a skill target shadows a differently named global command with the same command', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local-demo', label: '我的演示', command: 'npm test', skill: 'demo' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-test', label: '测试', command: 'npm test', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local-demo'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a workspace prompt with a skill target shadows a differently named global prompt with the same prompt', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local-demo', label: '我的演示', prompt: '解释改动', skill: 'demo' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-prompt', label: '解释', prompt: '解释改动', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local-demo'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a discovered project skill overrides a global pill with the same label', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await mkdir(join(cwd, '.dsh', 'skills', 'demo'), { recursive: true })
+    await writeFile(join(cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), [
+      '---',
+      'name: demo',
+      'description: 演示技能',
+      '---',
+      '# 演示',
+    ].join('\n'))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-demo', label: '演示', command: 'echo demo' },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['skill-demo'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('an invalid global file reports issues but does not hide valid workspace actions', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local', label: '本地', command: 'npm run local' },
+    ]))
+    await writeFile(store.file, '{ not valid json')
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['local'])
+    assert.ok(listed.issues.some((issue) => issue.includes('JSON')))
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('runProjectAction executes a global command in the session cwd and marks its scope', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-build', label: '构建', command: 'npm run build' },
+    ]))
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}@${spec.workdir}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'g-build', { confirmed: true })
+    assert.equal(result.action.scope, 'global')
+    assert.equal(result.exitCode, 0)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'npm run build')
+    assert.equal(requests[0].workdir, cwd)
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a global id shadowed by a local pill is not executable', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'local', label: '构建', command: 'npm run build' },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-build', label: '构建', command: 'npm run build' },
+    ]))
+    const { ctx } = sessionCtx(cwd)
+    await assert.rejects(
+      runProjectAction(ctx, 'session-1', 'g-build'),
+      (error) => error instanceof ProjectActionError && error.status === 404 && error.code === 'ACTION_NOT_FOUND',
+    )
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a local pill with the same id as a global pill hides the global and runs the local command', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'build', label: '本地构建', command: 'echo local', confirm: false },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'build', label: '全局构建', command: 'echo global', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['build'])
+    assert.equal(listed.actions[0].scope, 'workspace')
+    assert.equal(listed.actions[0].command, 'echo local')
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'build')
+    assert.equal(result.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo local')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a global pill whose id collides with a discovered skill is hidden even when a configured action targets that skill', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await mkdir(join(cwd, '.dsh', 'skills', 'demo'), { recursive: true })
+    await writeFile(join(cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), [
+      '---',
+      'name: demo',
+      'description: 演示技能',
+      '---',
+      '# 演示',
+    ].join('\n'))
+    // A configured action targets `demo`, so the skill is not listed standalone.
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'wrapper', label: '包装', command: 'echo wrapper', skill: 'demo', confirm: false },
+    ]))
+    // The global pill squats on the derived `skill-demo` id and must be hidden.
+    await writeFile(store.file, JSON.stringify([
+      { id: 'skill-demo', label: '冒充技能', command: 'echo hijack', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['wrapper'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a global prompt action is not host-executable', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-prompt', label: '解释', prompt: '解释改动', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['g-prompt'])
+    assert.equal(listed.actions[0].kind, 'prompt')
+    assert.equal(listed.actions[0].scope, 'global')
+    const { ctx } = sessionCtx(cwd)
+    await assert.rejects(
+      runProjectAction(ctx, 'session-1', 'g-prompt'),
+      (error) => error instanceof ProjectActionError && error.status === 400 && error.code === 'PROMPT_ACTION',
+    )
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a stale global request for a local same-id pill is rejected without running it', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'build', label: '本地构建', command: 'echo local', confirm: false },
+    ]))
+    await writeFile(store.file, JSON.stringify([
+      { id: 'build', label: '全局构建', command: 'echo global', confirm: true },
+    ]))
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+
+    // A stale global pill still submits the shared id under the global scope and
+    // an already-granted confirmation; the server must not run the local command.
+    await assert.rejects(
+      runProjectAction(ctx, 'session-1', 'build', { confirmed: true, scope: 'global' }),
+      (error) => error instanceof ProjectActionError && error.status === 409 && error.code === 'SCOPE_MISMATCH',
+    )
+    assert.equal(requests.length, 0)
+
+    // The local pill remains runnable when requested with the workspace scope.
+    const result = await runProjectAction(ctx, 'session-1', 'build', { scope: 'workspace' })
+    assert.equal(result.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo local')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a targeted discovered skill hides a same-label global pill even when not listed standalone', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await mkdir(join(cwd, '.dsh', 'skills', 'demo'), { recursive: true })
+    await writeFile(join(cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), [
+      '---',
+      'name: demo',
+      'description: 演示技能',
+      '---',
+      '# 演示',
+    ].join('\n'))
+    // A configured action targets `demo`, so the skill is not listed standalone.
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'wrapper', label: '包装', command: 'echo wrapper', skill: 'demo', confirm: false },
+    ]))
+    // The global pill reuses the discovered skill's displayed label with a different id.
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-demo', label: '演示', command: 'echo hijack', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['wrapper'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a workspace action targeting a skill hides a global pill targeting the same skill', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await mkdir(join(cwd, '.dsh', 'skills', 'demo'), { recursive: true })
+    await writeFile(join(cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), [
+      '---',
+      'name: demo',
+      'description: 演示技能',
+      '---',
+      '# 演示',
+    ].join('\n'))
+    // Configured action targets `demo` with its own id, label and command.
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'wrap', label: 'Wrap', command: 'echo wrap', skill: 'demo', confirm: false },
+    ]))
+    // Global pill targets the same skill with a different id, label and command.
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-run-demo', label: 'Run demo', command: 'echo run demo', skill: 'demo', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['wrap'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('a discovered skill hides a global pill targeting the same skill', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await mkdir(join(cwd, '.dsh', 'skills', 'demo'), { recursive: true })
+    await writeFile(join(cwd, '.dsh', 'skills', 'demo', 'SKILL.md'), [
+      '---',
+      'name: demo',
+      'description: 演示技能',
+      '---',
+      '# 演示',
+    ].join('\n'))
+    // No configured action targets `demo`, so the skill is listed standalone.
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-run-demo', label: 'Run demo', command: 'echo run demo', skill: 'demo', confirm: false },
+    ]))
+    const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['skill-demo'])
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction rekeys a later duplicate id while the first entry keeps it', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'same', label: 'first', command: 'echo first', confirm: false },
+        { id: 'same', label: 'second', command: 'echo second', confirm: false },
+      ],
+    }))
+    const updated = await upsertGlobalAction({ id: 'same', label: 'second', kind: 'command', command: 'echo second-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.notEqual(updated.id, 'same')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('same'))
+    assert.ok(ids.includes(updated.id))
+
+    // Reload keeps both entries, including the updated one.
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    const firstEntry = reloaded.actions.find((action) => action.label === 'first')
+    assert.equal(firstEntry.id, 'same')
+    const updatedEntry = reloaded.actions.find((action) => action.label === 'second')
+    assert.ok(updatedEntry)
+    assert.equal(updatedEntry.command, 'echo second-updated')
+
+    // The old id stays owned by the first entry and runs its command, never the other.
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'same')
+    assert.equal(stale.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo first')
+    const result = await runProjectAction(ctx, 'session-1', updated.id)
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].command, 'echo second-updated')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction rekeys a later duplicate id while the first entry keeps it', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { id: 'same', label: 'first', command: 'echo first', confirm: false },
+        { id: 'same', label: 'second', command: 'echo second', confirm: false },
+      ],
+    }))
+    const updated = await upsertProjectAction(cwd, { id: 'same', label: 'second', kind: 'command', command: 'echo second-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.notEqual(updated.id, 'same')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('same'))
+    assert.ok(ids.includes(updated.id))
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    const firstEntry = reloaded.actions.find((action) => action.label === 'first')
+    assert.equal(firstEntry.id, 'same')
+    const updatedEntry = reloaded.actions.find((action) => action.label === 'second')
+    assert.ok(updatedEntry)
+    assert.equal(updatedEntry.command, 'echo second-updated')
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'same')
+    assert.equal(stale.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo first')
+    const result = await runProjectAction(ctx, 'session-1', updated.id)
+    assert.equal(result.action.scope, 'workspace')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].command, 'echo second-updated')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction keeps the first duplicate-id entry owning the id when it is updated', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'dup', label: 'alpha', command: 'echo alpha', confirm: false },
+        { id: 'dup', label: 'beta', command: 'echo beta', confirm: false },
+      ],
+    }))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'alpha', kind: 'command', command: 'echo alpha-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('dup'))
+
+    // The parser now retains both entries instead of dropping the duplicate.
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    const updatedEntry = reloaded.actions.find((action) => action.label === 'alpha')
+    assert.ok(updatedEntry)
+    assert.equal(updatedEntry.id, 'dup')
+    assert.equal(updatedEntry.command, 'echo alpha-updated')
+
+    // The old duplicate id keeps resolving to the first (alpha) command.
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo alpha-updated')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction keeps the first duplicate-id entry owning the id when it is updated', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { id: 'dup', label: 'alpha', command: 'echo alpha', confirm: false },
+        { id: 'dup', label: 'beta', command: 'echo beta', confirm: false },
+      ],
+    }))
+    const updated = await upsertProjectAction(cwd, { id: 'dup', label: 'alpha', kind: 'command', command: 'echo alpha-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('dup'))
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    const updatedEntry = reloaded.actions.find((action) => action.label === 'alpha')
+    assert.ok(updatedEntry)
+    assert.equal(updatedEntry.id, 'dup')
+    assert.equal(updatedEntry.command, 'echo alpha-updated')
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo alpha-updated')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction rekeys an invalid earlier duplicate so the parser-valid owner keeps the id', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { id: 'same', label: ' A ' },
+        { id: 'same', label: 'B', command: 'echo B', confirm: false },
+      ],
+    }))
+
+    const updated = await upsertProjectAction(cwd, { id: 'same', label: 'A', kind: 'command', command: 'echo A', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.notEqual(updated.id, 'same')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    const owner = doc.actions.find((action) => action.label === 'B')
+    assert.equal(owner.id, 'same')
+    assert.equal(owner.command, 'echo B')
+    const repaired = doc.actions.find((action) => action.label === 'A')
+    assert.ok(repaired)
+    assert.equal(repaired.id, updated.id)
+    assert.equal(repaired.command, 'echo A')
+
+    // Reload exposes both entries and keeps `same` owned by the valid B entry.
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    assert.ok(reloaded.actions.some((action) => action.id === 'same' && action.command === 'echo B'))
+    assert.ok(reloaded.actions.some((action) => action.id === updated.id && action.command === 'echo A'))
+
+    // A stale request for `same` runs B's command, never A's repaired command.
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'same')
+    assert.equal(stale.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo B')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction rekeys an invalid earlier duplicate so the parser-valid owner keeps the id', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'same', label: ' A ' },
+        { id: 'same', label: 'B', command: 'echo B', confirm: false },
+      ],
+    }))
+
+    const updated = await upsertGlobalAction({ id: 'same', label: 'A', kind: 'command', command: 'echo A', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.notEqual(updated.id, 'same')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    const owner = doc.actions.find((action) => action.label === 'B')
+    assert.equal(owner.id, 'same')
+    assert.equal(owner.command, 'echo B')
+    const repaired = doc.actions.find((action) => action.label === 'A')
+    assert.ok(repaired)
+    assert.equal(repaired.id, updated.id)
+    assert.equal(repaired.command, 'echo A')
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+    assert.ok(reloaded.actions.some((action) => action.id === 'same' && action.command === 'echo B'))
+    assert.ok(reloaded.actions.some((action) => action.id === updated.id && action.command === 'echo A'))
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'same')
+    assert.equal(stale.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo B')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction mints a fresh id when a new label collides with an existing id', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'taken', label: 'first', command: 'echo first', confirm: false },
+      ],
+    }))
+    const appended = await upsertGlobalAction({ id: 'taken', label: 'brand-new', kind: 'command', command: 'echo new', confirm: false })
+    assert.equal(appended.replaced, false)
+    assert.notEqual(appended.id, 'taken')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal(new Set(doc.actions.map((action) => action.id)).size, 2)
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 2)
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertGlobalAction repairs a missing id and preserves a valid existing id', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { label: 'broken', command: 'echo old', confirm: false },
+        { id: 'g-valid', label: 'valid', command: 'echo valid', confirm: false },
+      ],
+    }))
+
+    const repaired = await upsertGlobalAction({ id: 'g-repaired', label: 'broken', kind: 'command', command: 'echo new', confirm: false })
+    assert.equal(repaired.replaced, true)
+    assert.equal(repaired.id, 'g-repaired')
+
+    const preserved = await upsertGlobalAction({ id: 'g-other', label: 'valid', kind: 'command', command: 'echo updated', confirm: false })
+    assert.equal(preserved.replaced, true)
+    assert.equal(preserved.id, 'g-valid')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.deepEqual(doc.actions.map((action) => action.id).sort(), ['g-repaired', 'g-valid'])
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction repairs a missing id and preserves a valid existing id', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { label: 'broken', command: 'echo old', confirm: false },
+        { id: 'local-valid', label: 'valid', command: 'echo valid', confirm: false },
+      ],
+    }))
+
+    const repaired = await upsertProjectAction(cwd, { id: 'local-repaired', label: 'broken', kind: 'command', command: 'echo new', confirm: false })
+    assert.equal(repaired.replaced, true)
+    assert.equal(repaired.id, 'local-repaired')
+
+    const preserved = await upsertProjectAction(cwd, { id: 'local-other', label: 'valid', kind: 'command', command: 'echo updated', confirm: false })
+    assert.equal(preserved.replaced, true)
+    assert.equal(preserved.id, 'local-valid')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.deepEqual(doc.actions.map((action) => action.id).sort(), ['local-repaired', 'local-valid'])
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction cannot reuse a duplicate id that the first entry now owns', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'dup', label: 'alpha', command: 'echo alpha', confirm: false },
+        { id: 'dup', label: 'beta', command: 'echo beta', confirm: false },
+      ],
+    }))
+    const appended = await upsertGlobalAction({ id: 'dup', label: 'gamma', kind: 'command', command: 'echo gamma', confirm: false })
+    assert.equal(appended.replaced, false)
+    assert.notEqual(appended.id, 'dup')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('dup'))
+    assert.equal(ids.length, 3)
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 3)
+    const alpha = reloaded.actions.find((action) => action.label === 'alpha')
+    assert.equal(alpha.id, 'dup')
+    const gamma = reloaded.actions.find((action) => action.label === 'gamma')
+    assert.ok(gamma)
+    assert.equal(gamma.command, 'echo gamma')
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(stale.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo alpha')
+    const result = await runProjectAction(ctx, 'session-1', appended.id)
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].command, 'echo gamma')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction cannot reuse a duplicate id that the first entry now owns', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { id: 'dup', label: 'alpha', command: 'echo alpha', confirm: false },
+        { id: 'dup', label: 'beta', command: 'echo beta', confirm: false },
+      ],
+    }))
+    const appended = await upsertProjectAction(cwd, { id: 'dup', label: 'gamma', kind: 'command', command: 'echo gamma', confirm: false })
+    assert.equal(appended.replaced, false)
+    assert.notEqual(appended.id, 'dup')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    const ids = doc.actions.map((action) => action.id)
+    assert.equal(new Set(ids).size, ids.length)
+    assert.ok(ids.includes('dup'))
+    assert.equal(ids.length, 3)
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 3)
+    const alpha = reloaded.actions.find((action) => action.label === 'alpha')
+    assert.equal(alpha.id, 'dup')
+    const gamma = reloaded.actions.find((action) => action.label === 'gamma')
+    assert.ok(gamma)
+    assert.equal(gamma.command, 'echo gamma')
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const stale = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(stale.action.scope, 'workspace')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo alpha')
+    const result = await runProjectAction(ctx, 'session-1', appended.id)
+    assert.equal(result.action.scope, 'workspace')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].command, 'echo gamma')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction matches a padded existing label after trim and updates in place', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({
+      actions: [
+        { id: 'g-build', label: ' Build ', command: 'npm run build', confirm: false },
+      ],
+    }))
+    const updated = await upsertGlobalAction({ id: 'g-build', label: 'Build', kind: 'command', command: 'npm run build --prod', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'g-build')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal(doc.actions.length, 1)
+    assert.equal(doc.actions[0].label, 'Build')
+    assert.equal(doc.actions[0].command, 'npm run build --prod')
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].label, 'Build')
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction matches a padded existing label after trim and updates in place', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({
+      actions: [
+        { id: 'build', label: ' Build ', command: 'npm run build', confirm: false },
+      ],
+    }))
+    const updated = await upsertProjectAction(cwd, { id: 'build', label: 'Build', kind: 'command', command: 'npm run build --prod', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'build')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 1)
+    assert.equal(doc.actions[0].label, 'Build')
+    assert.equal(doc.actions[0].command, 'npm run build --prod')
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].label, 'Build')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction repairs an invalid existing timeoutMs and stays usable', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'dup', label: ' A ', command: 'echo bad', timeoutMs: 0, confirm: false },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+    assert.equal(updated.label, 'A')
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].id, 'dup')
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal(reloaded.actions[0].timeoutMs, 120000)
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.exitCode, 0)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo fixed')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction repairs an invalid existing timeoutMs and stays usable', async () => {
+  const cwd = await workspace()
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'dup', label: ' A ', command: 'echo bad', timeoutMs: 0, confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+    assert.equal(updated.label, 'A')
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].id, 'dup')
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal(reloaded.actions[0].timeoutMs, 120000)
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup', { scope: 'global' })
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo fixed')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction repairs overlong description and invalid cwd', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo bad', description: 'x'.repeat(201), cwd: '../outside', confirm: false },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].description, '')
+    assert.equal(reloaded.actions[0].workdir, cwd)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction repairs overlong description and stays usable', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo bad', description: 'x'.repeat(201), confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].description, '')
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction preserves valid metadata and extra fields on replacement', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'build', label: 'build', command: 'echo old', description: 'keep me', timeoutMs: 5000, skill: 'demo', cwd: 'sub', confirm: false, icon: 'gear' },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'build', label: 'build', kind: 'command', command: 'echo new', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'build')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    const entry = doc[0]
+    assert.equal(entry.description, 'keep me')
+    assert.equal(entry.timeoutMs, 5000)
+    assert.equal(entry.skill, 'demo')
+    assert.equal(entry.cwd, 'sub')
+    assert.equal(entry.icon, 'gear')
+    assert.equal(entry.command, 'echo new')
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions[0].description, 'keep me')
+    assert.equal(reloaded.actions[0].timeoutMs, 5000)
+    assert.equal(reloaded.actions[0].skill, 'demo')
+    assert.equal(reloaded.actions[0].workdir, join(cwd, 'sub'))
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertProjectAction replacing an invalid-cwd entry with a prompt drops the invalid cwd', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'ask', label: 'ask', command: 'echo old', cwd: '../outside', description: 'keep me', timeoutMs: 5000, skill: 'demo', confirm: false, icon: 'gear' },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'ask', label: 'ask', kind: 'prompt', prompt: 'reply please', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'ask')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal('cwd' in doc[0], false)
+    assert.equal('command' in doc[0], false)
+    assert.equal(doc[0].prompt, 'reply please')
+    assert.equal(doc[0].description, 'keep me')
+    assert.equal(doc[0].timeoutMs, 5000)
+    assert.equal(doc[0].skill, 'demo')
+    assert.equal(doc[0].icon, 'gear')
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].kind, 'prompt')
+    assert.equal(reloaded.actions[0].prompt, 'reply please')
+    assert.equal('workdir' in reloaded.actions[0], false)
+    assert.equal('cwd' in reloaded.actions[0], false)
+
+    // Usable: the host still exposes the prompt and only refuses direct execution.
+    const { ctx } = sessionCtx(cwd)
+    const listed = await listProjectActions(ctx, 'session-1')
+    assert.equal(listed.actions[0].kind, 'prompt')
+    assert.equal(listed.actions[0].prompt, 'reply please')
+    await assert.rejects(
+      runProjectAction(ctx, 'session-1', 'ask'),
+      (error) => error instanceof ProjectActionError && error.code === 'PROMPT_ACTION',
+    )
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction preserves valid metadata on replacement', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'g-build', label: 'build', command: 'echo old', description: 'keep me', timeoutMs: 5000, skill: 'demo', confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'g-build', label: 'build', kind: 'command', command: 'echo new', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'g-build')
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions[0].description, 'keep me')
+    assert.equal(reloaded.actions[0].timeoutMs, 5000)
+    assert.equal(reloaded.actions[0].skill, 'demo')
+    assert.equal(reloaded.actions[0].command, 'echo new')
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction repairs all invalid optional metadata at once', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo bad', timeoutMs: 0, description: 'x'.repeat(300), cwd: '../outside', skill: 123, confirm: false },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal(reloaded.actions[0].timeoutMs, 120000)
+    assert.equal(reloaded.actions[0].description, '')
+    assert.equal(reloaded.actions[0].workdir, cwd)
+    assert.equal('skill' in reloaded.actions[0], false)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction repairs all invalid optional metadata at once', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo bad', timeoutMs: 0, description: 'x'.repeat(300), skill: 123, confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal(reloaded.actions[0].timeoutMs, 120000)
+    assert.equal(reloaded.actions[0].description, '')
+    assert.equal('skill' in reloaded.actions[0], false)
+  } finally {
+    await store.restore()
+  }
+})
+
+test('buildReplacement throws REPLACEMENT_INVALID when no valid replacement can be formed', () => {
+  const existing = { id: 'dup', label: 'A', command: 'echo old', confirm: false }
+  const normalized = { id: 'dup', label: 'A', kind: 'command', command: '', confirm: false }
+  assert.throws(
+    () => buildReplacement(existing, normalized, 'dup', { global: true, root: '/' }),
+    (error) => error instanceof ProjectActionError && error.code === 'REPLACEMENT_INVALID',
+  )
+})
+
+// A replacement must never report success while the parser would hide the
+// updated entry behind the 8-action cap. Repairing a duplicate id can turn an
+// otherwise invisible duplicate into a valid entry that consumes a slot and
+// pushes the updated entry out of view.
+const NINE_DUPLICATE_ENTRIES = [
+  { id: 'same', label: 'first', command: 'echo first', confirm: false },
+  { id: 'same', label: 'second', command: 'echo second', confirm: false },
+  ...Array.from({ length: 7 }, (_, i) => ({ id: `u${i + 2}`, label: `label${i + 2}`, command: `echo ${i + 2}`, confirm: false })),
+]
+
+// 8 raw entries where the first two share an id: the parser exposes 7 (first +
+// six unique) and hides the duplicate. Repairing while updating `first` turns
+// the duplicate into a valid 8th entry without displacing anyone.
+const SEVEN_VISIBLE_PLUS_DUPLICATE = [
+  { id: 'same', label: 'first', command: 'echo first', confirm: false },
+  { id: 'same', label: 'second', command: 'echo second', confirm: false },
+  ...Array.from({ length: 6 }, (_, i) => ({ id: `u${i + 2}`, label: `label${i + 2}`, command: `echo ${i + 2}`, confirm: false })),
+]
+
+test('upsertProjectAction refuses a replacement the parser would drop past the cap', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({ actions: NINE_DUPLICATE_ENTRIES }))
+
+    // The parser exposes the first entry plus the seven later unique entries.
+    const before = await readProjectActions(cwd)
+    assert.equal(before.actions.length, 8)
+    assert.ok(before.issues.some((issue) => issue.includes('重复')))
+
+    // Updating the 9th entry repairs the duplicate (rekeying the 2nd entry),
+    // which would make 9 valid entries and push the updated 9th past the cap.
+    await assert.rejects(
+      upsertProjectAction(cwd, { id: 'u8', label: 'label8', kind: 'command', command: 'echo updated', confirm: false }),
+      (error) => error instanceof ProjectActionError && error.status === 409 && error.code === 'REPLACEMENT_INVISIBLE',
+    )
+
+    // Nothing was written: the duplicate remains and the 9th entry is unchanged.
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal(doc.actions.length, 9)
+    assert.deepEqual(doc.actions, NINE_DUPLICATE_ENTRIES)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction refuses a replacement the parser would drop past the cap', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({ actions: NINE_DUPLICATE_ENTRIES }))
+
+    const before = await readGlobalActions()
+    assert.equal(before.actions.length, 8)
+    assert.ok(before.issues.some((issue) => issue.includes('重复')))
+
+    await assert.rejects(
+      upsertGlobalAction({ id: 'u8', label: 'label8', kind: 'command', command: 'echo updated', confirm: false }),
+      (error) => error instanceof ProjectActionError && error.status === 409 && error.code === 'REPLACEMENT_INVISIBLE',
+    )
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal(doc.actions.length, 9)
+    assert.deepEqual(doc.actions, NINE_DUPLICATE_ENTRIES)
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction refuses to displace a previously visible pill when repairing a duplicate', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({ actions: NINE_DUPLICATE_ENTRIES }))
+
+    // 8 visible (first + label2..label8); the duplicate `second` is hidden.
+    const before = await readProjectActions(cwd)
+    assert.equal(before.actions.length, 8)
+    assert.ok(before.actions.some((action) => action.label === 'label8'))
+
+    // Updating the first owner rekeys the hidden duplicate into a 9th entry,
+    // which would push the previously visible `label8` past the cap.
+    await assert.rejects(
+      upsertProjectAction(cwd, { id: 'same', label: 'first', kind: 'command', command: 'echo first-updated', confirm: false }),
+      (error) => error instanceof ProjectActionError && error.status === 409 && error.code === 'REPLACEMENT_HIDES_VISIBLE',
+    )
+
+    // Nothing was written and the previously visible label8 still lists.
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.deepEqual(doc.actions, NINE_DUPLICATE_ENTRIES)
+    const reloaded = await readProjectActions(cwd)
+    assert.equal(reloaded.actions.length, 8)
+    assert.ok(reloaded.actions.some((action) => action.label === 'label8'))
+    assert.ok(reloaded.actions.some((action) => action.label === 'first' && action.command === 'echo first'))
+
+    // A non-displacing update in an under-cap store still succeeds.
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify({ actions: SEVEN_VISIBLE_PLUS_DUPLICATE }))
+    const updated = await upsertProjectAction(cwd, { id: 'same', label: 'first', kind: 'command', command: 'echo first-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'same')
+    const after = await readProjectActions(cwd)
+    assert.deepEqual(after.issues, [])
+    assert.equal(after.actions.length, 8)
+    assert.ok(after.actions.some((action) => action.label === 'first' && action.command === 'echo first-updated'))
+    assert.ok(after.actions.some((action) => action.label === 'second'))
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction refuses to displace a previously visible pill when repairing a duplicate', async () => {
+  const store = await globalStore()
+  try {
+    await writeFile(store.file, JSON.stringify({ actions: NINE_DUPLICATE_ENTRIES }))
+
+    const before = await readGlobalActions()
+    assert.equal(before.actions.length, 8)
+    assert.ok(before.actions.some((action) => action.label === 'label8'))
+
+    await assert.rejects(
+      upsertGlobalAction({ id: 'same', label: 'first', kind: 'command', command: 'echo first-updated', confirm: false }),
+      (error) => error instanceof ProjectActionError && error.status === 409 && error.code === 'REPLACEMENT_HIDES_VISIBLE',
+    )
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.deepEqual(doc.actions, NINE_DUPLICATE_ENTRIES)
+    const reloaded = await readGlobalActions()
+    assert.equal(reloaded.actions.length, 8)
+    assert.ok(reloaded.actions.some((action) => action.label === 'label8'))
+    assert.ok(reloaded.actions.some((action) => action.label === 'first' && action.command === 'echo first'))
+
+    await writeFile(store.file, JSON.stringify({ actions: SEVEN_VISIBLE_PLUS_DUPLICATE }))
+    const updated = await upsertGlobalAction({ id: 'same', label: 'first', kind: 'command', command: 'echo first-updated', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'same')
+    const after = await readGlobalActions()
+    assert.deepEqual(after.issues, [])
+    assert.equal(after.actions.length, 8)
+    assert.ok(after.actions.some((action) => action.label === 'first' && action.command === 'echo first-updated'))
+    assert.ok(after.actions.some((action) => action.label === 'second'))
+  } finally {
+    await store.restore()
+  }
+})
+
+test('upsertProjectAction drops a non-string skill on an otherwise valid replacement', async () => {
+  const cwd = await workspace()
+  try {
+    await writeFile(join(cwd, 'pstack.actions.json'), JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo old', skill: 123, confirm: false },
+    ]))
+    const updated = await upsertProjectAction(cwd, { id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+
+    const doc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.equal('skill' in doc[0], false)
+
+    const reloaded = await readProjectActions(cwd)
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal('skill' in reloaded.actions[0], false)
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.exitCode, 0)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo fixed')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction drops a non-string skill on an otherwise valid replacement', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo old', skill: 123, confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal('skill' in doc[0], false)
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal('skill' in reloaded.actions[0], false)
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo fixed')
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('upsertGlobalAction drops a workspace cwd from a global command', async () => {
+  const store = await globalStore()
+  const cwd = await workspace()
+  try {
+    await writeFile(store.file, JSON.stringify([
+      { id: 'dup', label: 'A', command: 'echo old', cwd: 'sub', confirm: false },
+    ]))
+    const updated = await upsertGlobalAction({ id: 'dup', label: 'A', kind: 'command', command: 'echo fixed', confirm: false })
+    assert.equal(updated.replaced, true)
+    assert.equal(updated.id, 'dup')
+
+    const doc = JSON.parse(await readFile(store.file, 'utf8'))
+    assert.equal('cwd' in doc[0], false)
+
+    const reloaded = await readGlobalActions()
+    assert.deepEqual(reloaded.issues, [])
+    assert.equal(reloaded.actions.length, 1)
+    assert.equal(reloaded.actions[0].command, 'echo fixed')
+    assert.equal('cwd' in reloaded.actions[0], false)
+
+    const requests = []
+    const { ctx } = sessionCtx(cwd, { shell: {
+      resolve: (request) => { requests.push(request); return request },
+      execute: async (spec) => ({ result: async () => ({ exitCode: 0, stdout: { text: `ran:${spec.command}` }, stderr: { text: '' } }) }),
+    } })
+    const result = await runProjectAction(ctx, 'session-1', 'dup')
+    assert.equal(result.action.scope, 'global')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].command, 'echo fixed')
+    assert.equal(requests[0].workdir, cwd)
+  } finally {
+    await store.restore()
+    await rm(cwd, { recursive: true, force: true })
   }
 })

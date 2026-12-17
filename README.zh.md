@@ -64,7 +64,7 @@ github:zzalancelot/dsh-pstack#main
 
 项目技能也会自动出现为快捷按钮。工作区 `.dsh/skills`（优先级较低的 `.agents/skills`）下可被用户调用的技能——无论是 `<name>/SKILL.md` 打包形式还是扁平的 `<name>.md` 文件——都会依据 frontmatter 里的 `name`、`description` 以及第一个 `#` 标题生成一个按钮。点击技能按钮会向输入框写入 `/<name>` 并提交，通过 DSH 命令路径调用该技能，而不是走宿主执行路由。
 
-你也可以在输入框用 `/pill` 技能创建 pill：`/pill <label> <预期的用法或作用>`。该技能会检查当前工作区并保存可复用动作，优先选择不消耗模型 Token 的本地命令；只有没有安全命令能完成目标时才使用 prompt。动作保存到已存在的 `pstack.actions.json`；若只有 `.pstack/actions.json` 则更新它；两者都没有时新建根目录的 `pstack.actions.json`。新 pill 默认一键执行（`confirm` 为 `false`），之后可编辑 JSON 调整。
+你也可以在输入框用 `/pill` 技能创建 pill：`/pill [<作用域>] <label> <预期的用法或作用>`，其中 `<作用域>` 为 `全局`/`global` 或 `工作区`/`workspace`（默认 `工作区`）。该技能会检查当前工作区并保存可复用动作，优先选择不消耗模型 Token 的本地命令；只有没有安全命令能完成目标时才使用 prompt。工作区 pill 保存到已存在的 `pstack.actions.json`；若只有 `.pstack/actions.json` 则更新它；两者都没有时新建根目录的 `pstack.actions.json`。`全局` pill 保存到共享的全局存储（`$DSH_HOME/pstack/actions.json`，回退到 `~/.dsh/pstack/actions.json`），并出现在每个工作区，除非该工作区存在同 id、同名或同命令/prompt 的本地 pill 或已发现技能，此时以本地定义为准。新 pill 默认一键执行（`confirm` 为 `false`），之后可编辑 JSON 调整。
 
 ## 跨模块协作
 

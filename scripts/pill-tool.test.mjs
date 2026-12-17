@@ -196,3 +196,74 @@ test('replacing an existing label does not fail at the action cap, but new label
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('pstack_pill exposes the scope parameter and defaults to workspace', async () => {
+  const cwd = await workspace()
+  try {
+    const f = pillTool(cwd)
+    assert.deepEqual(f.definition.parameters.properties.scope, { type: 'string', enum: ['workspace', 'global'] })
+    const result = await f.definition.execute(
+      { label: 'build', kind: 'command', command: 'npm run build' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(result.scope, 'workspace')
+    assert.equal(result.file, 'pstack.actions.json')
+    assert.match(result.id, /^pill-/)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('pstack_pill persists a global action with a non-colliding id and scope marker', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pstack-pill-global-'))
+  const file = join(dir, 'actions.json')
+  const previous = process.env.PSTACK_GLOBAL_ACTIONS
+  process.env.PSTACK_GLOBAL_ACTIONS = file
+  try {
+    const f = pillTool('/tmp/anywhere')
+    const result = await f.definition.execute(
+      { label: 'test', kind: 'command', command: 'npm test', scope: 'global' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(result.ok, true)
+    assert.equal(result.scope, 'global')
+    assert.equal(result.file, file)
+    assert.match(result.id, /^gpill-/)
+    const doc = JSON.parse(await readFile(file, 'utf8'))
+    assert.equal(doc.actions.length, 1)
+    assert.equal(doc.actions[0].id, result.id)
+    assert.equal(doc.actions[0].command, 'npm test')
+  } finally {
+    process.env.PSTACK_GLOBAL_ACTIONS = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('pstack_pill writes global and workspace pills to separate files', async () => {
+  const cwd = await workspace()
+  const dir = await mkdtemp(join(tmpdir(), 'pstack-pill-split-'))
+  const file = join(dir, 'actions.json')
+  const previous = process.env.PSTACK_GLOBAL_ACTIONS
+  process.env.PSTACK_GLOBAL_ACTIONS = file
+  try {
+    const f = pillTool(cwd)
+    const global = await f.definition.execute(
+      { label: 'shared', kind: 'command', command: 'npm run shared', scope: 'global' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    const local = await f.definition.execute(
+      { label: 'local', kind: 'command', command: 'npm run local' },
+      { agent: f.agent, signal: new AbortController().signal },
+    )
+    assert.equal(global.file, file)
+    assert.equal(local.file, 'pstack.actions.json')
+    const globalDoc = JSON.parse(await readFile(file, 'utf8'))
+    const localDoc = JSON.parse(await readFile(join(cwd, 'pstack.actions.json'), 'utf8'))
+    assert.deepEqual(globalDoc.actions.map((action) => action.id), [global.id])
+    assert.deepEqual(localDoc.actions.map((action) => action.id), [local.id])
+  } finally {
+    process.env.PSTACK_GLOBAL_ACTIONS = previous
+    await rm(dir, { recursive: true, force: true })
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
