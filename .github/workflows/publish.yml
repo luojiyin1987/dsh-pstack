@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -123,20 +123,22 @@ jobs:
           tag="v$VERSION"
           title="DSH pstack $tag"
           asset="artifacts/ds-harness-pstack-$VERSION.tgz"
-          flags=(--verify-tag)
+          # Creating a tag at the historical workflow revision failed with 403.
+          # Require an existing tag and resolve it to the intended commit.
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+          test "$actual" = "$TARGET"
           if [[ "$GITHUB_REF_TYPE" == branch ]]; then
             test "$tag" = v0.70.2
             title="$title — Parallel AI Engineering for DeepSeek Harness"
-            flags=(--target "$TARGET")
           fi
-          if existing=$(gh release view "$tag" --json isDraft,targetCommitish); then
+          if existing=$(gh release view "$tag" --json isDraft); then
             if [[ $(jq -r .isDraft <<< "$existing") == false ]]; then
               echo "$tag already published"
-              exit 0
+            else
+              gh release upload "$tag" "$asset" --clobber
+              gh release edit "$tag" --draft=false --title "$title" --notes-file artifacts/notes.md
             fi
-            test "$(jq -r .targetCommitish <<< "$existing")" = "$TARGET"
-            gh release upload "$tag" "$asset" --clobber
-            gh release edit "$tag" --draft=false --title "$title" --notes-file artifacts/notes.md
           else
-            gh release create "$tag" "$asset" "${flags[@]}" --title "$title" --notes-file artifacts/notes.md
+            gh release create "$tag" "$asset" --verify-tag --title "$title" --notes-file artifacts/notes.md
           fi
+          gh release download "$tag" --pattern "$(basename "$asset")" --output - | cmp "$asset" -
