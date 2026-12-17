@@ -11,7 +11,7 @@
       "id": "pill-mxpw11h8-d74ea639",
       "label": "发版",
       "kind": "command",
-      "command": "node -e \"const fs=require('fs');let p=JSON.parse(fs.readFileSync('package.json'));p.version=p.version.replace(/(\\d+)$/,n=>String(+n+1));fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');let l=JSON.parse(fs.readFileSync('package-lock.json'));l.version=p.version;l.packages[''].version=p.version;fs.writeFileSync('package-lock.json',JSON.stringify(l,null,2)+'\\n');let d=JSON.parse(fs.readFileSync('dsh-plugin.json'));d.version=p.version;fs.writeFileSync('dsh-plugin.json',JSON.stringify(d,null,2)+'\\n');console.log(p.version)\" && npm publish --access public",
+      "command": "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_PARAMETERS; if [ -n \"$(git status --porcelain)\" ]; then echo '工作树不干净，请先提交或暂存后再发版' >&2; exit 1; fi; VERSION=$(node -e \"const fs=require('fs');let p=JSON.parse(fs.readFileSync('package.json'));p.version=p.version.replace(/(\\d+)$/,n=>String(+n+1));fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');let l=JSON.parse(fs.readFileSync('package-lock.json'));l.version=p.version;l.packages[''].version=p.version;fs.writeFileSync('package-lock.json',JSON.stringify(l,null,2)+'\\n');let d=JSON.parse(fs.readFileSync('dsh-plugin.json'));d.version=p.version;fs.writeFileSync('dsh-plugin.json',JSON.stringify(d,null,2)+'\\n');console.log(p.version)\"); echo \"$VERSION\"; git add package.json package-lock.json dsh-plugin.json && git commit -m \"chore: release v$VERSION\" && npm publish --access public",
       "confirm": true
     }
   ]
