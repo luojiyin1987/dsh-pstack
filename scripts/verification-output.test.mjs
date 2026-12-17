@@ -87,10 +87,17 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   worker.ctx = workerScope.ctx
   t.after(() => workerScope.dispose())
   let running = true
+  const lite = sessions.prepare(new ArraySessionData({ header: { ...buildSessionHeader('lite'), cwd },
+    events: [], inheritedEventCount: 0 }, data), { mode: 'create' })
+  sessions.enter(lite); sessions.announce(lite)
+  const intakeWorker = { ...agent, session: lite, sessionId: lite.id, id: lite.id }
+  const liteScope = createScope(ctx, intakeWorker)
+  intakeWorker.ctx = liteScope.ctx
+  t.after(() => liteScope.dispose())
   ctx.provide('sessionController', {
-    create: async () => ({ sessionId: child.id }),
-    resolveAgent: async id => ({ agent: id === child.id ? worker : agent }),
-    state: async ({ sessionId }) => ({ running: running && sessionId === child.id, queue: [], pendingInput: [] }),
+    create: async () => ({ sessionId: running ? child.id : lite.id }),
+    resolveAgent: async id => ({ agent: id === child.id ? worker : id === lite.id ? intakeWorker : agent }),
+    state: async ({ sessionId }) => ({ running: sessionId === lite.id || running && sessionId === child.id, queue: [], pendingInput: [] }),
     wait() {}, cancel() {}, prompt: async () => ({ accepted: true }),
   })
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
@@ -112,7 +119,8 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   }
   assert.deepEqual(await run('status', {}), { tasks: [] })
   assert.deepEqual(await run('status', { timeoutSeconds: 0 }), { tasks: [] })
-  let created = await run('create', { title: 'Native', writeScopes: ['worker-file'], prompt: 'Test the native validator',
+  // Retain the legacy assigned-worker validator and its persisted review receipts.
+  let created = await tasks.create(agent, { title: 'Native', writeScopes: ['worker-file'], prompt: 'Test the native validator',
     resourcePools: [{ name: 'environment', candidates: ['env:demo'], guardTools: ['deploy_demo'] }] })
   assert.equal(created.status, 'starting')
   const deadline = Date.now() + 3000
@@ -190,6 +198,23 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.ok(!tools.get('pstack_task_create', worker))
   assert.ok(tools.get('pstack_task_create', agent))
   assert.deepEqual(names(worker), common, 'worker has its own /pstack but cannot schedule sessions')
+  const intake = await tools.execute({ agent, signal: new AbortController().signal,
+    calls: [{ type: 'tool-call', id: 'new-goal', name: 'pstack_task_create', arguments: JSON.stringify({
+      title: 'Full intake', prompt: 'Update module', criteria: ['Integration passes'] }) }] })
+  assert.equal(intake.results[0].result.isError, false)
+  assert.equal(intake.concluded, true)
+  const dispatched = intake.results[0].result.value
+  assert.equal(dispatched.mode, 'lite')
+  const until = Date.now() + 3000
+  while ((await run('status', { taskId: dispatched.id })).status === 'starting' && Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.deepEqual(names(intakeWorker), ['pstack_check','pstack_work'])
+  const submit = async (id, args) => tools.execute({ agent: intakeWorker, signal: new AbortController().signal,
+    calls: [{ type: 'tool-call', id, name: 'pstack_work', arguments: JSON.stringify(args) }] })
+  assert.equal((await submit('plan', { action: 'register', plan: 'change file', writeScopes: ['src'] })).results[0].result.value.phase, 'implementation')
+  assert.equal((await submit('upgrade', { action: 'upgrade', question: 'Need independent review' })).concluded, true)
+  assert.equal((await tasks.full.center(session.id)).goals[0].approvals[0].authority, 'user')
   session.append('user/message', { id: 'exit', role: 'user', source: { kind: 'skill-invocation', name: 'pstack-off', form: 'instructions' }, content: [] }, { surfaceOp: 'append' })
   assert.deepEqual(names(agent), [])
   assert.deepEqual(names(worker), common)

@@ -104,45 +104,17 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 ## 多会话任务模式
 
-在父会话进入 `/pstack`，打开输入框旁的状态菜单，启用“多会话任务模式”。父会话调度多个独立的 Session ID。所有会话共享一个工作目录，每个子会话可以独立运行 `/pstack`、讨论、编码和评审。只有父会话可以调度会话。无需安装 worktree 服务。
+关闭 pstack 时沿用宿主工作流。进入 `/pstack` 后默认使用 Standard。在输入框旁的状态菜单中开启「多会话任务模式」进入 Full。新配置下并行工作会话数默认不限（`taskConcurrency=0`），实际受宿主容量约束。已设定的 1–8 个并发上限继续有效。Standard 每阶段人数仍由 `discussionAgents` 控制。
 
-1. 调用 `pstack_task_create`，传入标题、任务说明和相对路径 `writeScopes`。路径重叠或未指定范围时串行执行。原生文件工具检查模块路径，Shell 沿用宿主权限。子会话应避免暂存、提交、切换分支、回滚或推送。父会话负责整体验证和 Git 操作。多个任务都要编辑同一个文件时，在所有相关 `pstack_task_create` 中把该路径同时列入 `preemptiveFiles` 和 `writeScopes`：每个文件会变成隐式的 `file:<path>` 独占池，只有双方都标记抢占的同一文件才能并行，目录/前缀重叠或只有一方标记的同一文件仍串行；池名超过 128 个字符时使用 `file-sha256:<摘要>`，请按工作会话提示中的路径映射申请租约。取得租约后，重新读取文件并基于最新内容修改。原生文件工具写入期间不能释放租约，等所有写入完成后再释放。
-2. 工作会话通过 `pstack_implement` 指定编码角色，通过 `pstack_subagent` 开展只读研究。并行子代理自动分栏。需要人数限制、正式汇总或人工选择时显式使用 `pstack_collaboration`。
-3. `pstack_task_status` 默认立即返回 `tasks` 列表，传入 `taskId` 可查询单项。设置 `timeoutSeconds` 可等待最多 120 秒。用 `pstack_task_output` 按 `taskId`、`offset`、`limit` 分页读取公开文本。用 `pstack_task_control` 传入 `taskId` 和 `action: "cancel"` 取消执行，保留已有修改。
-4. 失败后用 `pstack_task_control` 传入原 `taskId` 和 `action: "retry"`。保留历史，重试交付通过后解除对应阻塞。另建同名任务不会替代原任务。
-5. 子会话使用 `.pstack/task-sessions/` 下的独立审计日志。测试并更新待办后，按配置运行 `pstack_verify`。最后调用 `pstack_closeout`，最终报告首行单独写 `PASS`、`ISSUES` 或 `BLOCKED`。只有 `VERIFIED` 或 `VERIFIED_WITH_DEGRADATION` 配合 `PASS` 才算交付。
-6. `pstack_task_create` 保存任务后返回任务 ID 和 `queued` 或 `starting` 状态，可立即提交下一个任务。用 `pstack_task_status` 查询会话 ID 或启动失败原因。若状态为 `cancelling` 且有错误，可再次取消。连续提交的任务会归入当前接收批次（跨父会话回合保持）。每批最多接收 32 个任务，重试也占用名额。用 `pstack_task_batch` 传入 `action: "status"` 查看批次汇总。全部任务结束后用 `action: "close"` 归档，下一批可重新使用全部名额。父会话用返回的 `reviewScope` 单独执行 `pstack_verify`。
-7. 用 `pstack_task_batch` 传入 `action: "history"` 按从新到旧列出归档批次 ID。将返回的 `nextOffset` 作为下次的 `offset` 翻页。传入 `action: "status"` 和 `batchId` 查看历史批次。默认任务列表展示当前任务，仍可按任务 ID 查询归档记录或在新批次重试失败任务。
-8. 点击停止后，系统会并发向工作会话和原生子代理发送取消请求。确认会话空闲且写入结束后才回收租约。
+Full 父会话通过一次 `pstack_task_create` 提交一个有版本的需求，可含多个子任务。保存回执后结束接单回合，立即可接收下一条需求。在任务与审批中心查看进度和验收结果。结束接单回合不会停止已派发的需求。可以单独取消任务、取消整个需求，或在任务中心确认停止本父会话下的所有后台需求。暂停会中断当前执行，恢复时按已保存的方案继续，已写入的改动保留。旧版每批最多 32 次尝试的历史记录仍可通过 `pstack_task_batch` 查询。
 
-设置中“并行工作会话上限”可选 1–8，默认 4。“每阶段人数上限”单独控制各会话的讨论人数。每个父会话最多保存 32 次任务尝试。工作会话结束时自动检查队列。
-
-子会话启动前记录模块文件哈希。独立评审对比派发时和评审时的文件状态，只有连续匹配的写入记录才能证明归属。评审凭据中的 `assignmentEvidence` 指向 `.pstack/verification/<id>.scope.json`，可核查改动和调度记录。父会话仍需验证整体集成。
-
-失败时先检查 `pstack_task_status` 和 `pstack_task_output`，排除阻塞后沿原任务链重试，最多两次。集成评审发现问题时，先复现并修复，再复测和重新评审。收尾前用 `todo_write` 更新已证实的完成项，保留未完成项。最终聊天答复无需列入待办。
+开发和修复会话默认 Lite。只有用户能批准开启 Standard。问题默认交给用户，也可将单个问题或该需求后续问题委托给父会话。技术冲突由父会话协调。审批中心支持查看历史、修改需求、重试和查看测试证据。工作会话禁止继续创建独立会话。Standard 必须先开启 `pstack_collaboration` 阶段，按原有协作人数配置委派一层，子 Agent 不得继续委派。
 
 ### 独占资源轮换
 
-主 Agent 派工前根据项目配置、任务步骤和实际资源数量判断并行操作是否会互相干扰。普通读取和能隔离的工作可以并行。共享状态写入、不可同时使用的环境或有并发上限的服务需要协调。容量不明时先把冲突步骤串行处理。
+工作会话先只读设计，再通过 `pstack_work` 的 `register` 操作提交方案、相对写入路径、读取依赖、接口和可选的 `resourcePools`。修改范围扩大时重新登记。声明的文件路径冲突时排队，获批后重新读取。以 `函数名(参数)` 登记的同名接口签名不一致时，提交父会话协调后重新登记。需要设备或环境时，通过 `pstack_resource` 一次申请本步骤所需资源池，仅使用获批的标识。操作停止后立即释放。协调范围限于同一父会话下的各项需求。其他应用、其他父会话和未声明的资源仍需隔离。受管工作会话不能直接调用通用 Shell 或不透明补丁，应使用授权范围内的原生 write/edit。
 
-例如三个会话都要使用两个许可证席位中的一个，还要轮流部署到同一个预发布环境。主 Agent 在相关 `pstack_task_create` 请求中加入以下字段，所有会话用同一套标识，避免把账号密码或密钥放进标识。
-
-```json
-{
-  "resourcePools": [
-    {"name": "license", "candidates": ["license:1", "license:2"]},
-    {"name": "deploy", "candidates": ["env:staging"], "guardTools": ["deploy_staging"]}
-  ]
-}
-```
-
-子会话准备好后用 `pstack_resource` 提交 `{"action":"acquire","pools":["license"]}`，只使用返回的席位。用完立即停止相关操作，调用 `{"action":"release","leaseId":"返回的编号"}`。部署时再单独申请 `deploy`。若某一步同时需要两种资源，可一次申请两个池，调度器会等全部可用后一起分配。等待默认 90 秒，最多 120 秒。收到 `busy` 表示本次未分配，再次申请会重新排队。
-
-同一个父会话按申请顺序分配当前可满足的请求。父会话通过 `pstack_task_status` 和多会话面板查看排队、占用及释放状态。每个声明的池都需要至少一次申请和释放记录，实际工作结果仍需独立验证。已确认停止的会话会归还资源，状态不明时保留占用。
-
-父会话用 `pstack_task_status` 传入 `{"resourceAudit":true}` 查询本组资源统计及每页最多 32 次申请。用返回的 `nextOffset` 作为下一页的 `offset`。指定 `taskId` 可只看该任务的申请。面板利用率按累计占用时长除以容量和统计时长的乘积计算，从首次申请算到最后一次结算，仍有申请时算到当前。联合申请的等待时间在各参与池分别统计，冲突只计首次分配时缺少可用单元的池。重启后排队请求记为中断，不估算离线等待时长。
-
-`guardTools` 可选，列出该会话中依赖资源的专用工具名。插件会拦截未持有相应资源的调用。通用 Shell、外部进程或其他父会话无法通过这套机制全面隔离。运行中发现遗漏的冲突时，先停止有关操作，交回主 Agent 重新安排。
+所有必要子任务通过后，独立 Standard 验收会话核对原始需求、修订及集成结果，执行 `pstack_check` 并按验收标准逐条提交证据。根目录 `package.json` 已声明的 `test:integration`、`test:e2e` 必须通过。验收还需通过收尾和已配置的独立评审。内置测试项包括 Node、npm test/check/integration/e2e、pytest、Cargo 和 Go。运行器使用宿主 Bash 及 macOS 只读沙箱或 Linux 的 bubblewrap。只允许写入临时目录，禁止访问外部网络，每个测试套件超时为 120 秒。缺少沙箱、必要设备验证无法执行、证据缺失或过期时需报告阻塞。验收前后核对整个项目指纹，其他任务同时写入也可能导致需要重试。能定位责任任务的集成缺陷最多自动修复两轮。最终结果在任务中心查看。Token 统计依赖宿主用量记录，可能不完整。
 
 ## 并行展示与交付
 

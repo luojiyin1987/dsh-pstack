@@ -301,13 +301,13 @@ window.__ModuleLoader__.load({
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
       verificationCli: config?.verificationCli ?? '', extraClis: config?.extraClis ?? '',
       collaboration: config?.collaboration ?? 'gated', humanConfirmation: config?.humanConfirmation === true,
-      discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 4,
+      discussionAgents: config?.discussionAgents ?? 3, taskConcurrency: config?.taskConcurrency ?? 0,
     })
 
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
-      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 4 })
+      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0 })
       const [effortCache, setEffortCache] = React.useState({})
       const [save, setSave] = React.useState('idle')
       const [adding, setAdding] = React.useState({ id: '', path: '' })
@@ -778,7 +778,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'pstack-setting-label', style: S.name }, '并行工作会话上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '并行工作会话上限', value: draft.taskConcurrency,
           onChange: event => setDraft({ ...draft, taskConcurrency: Number(event.target.value) }) },
-          ...[1, 2, 3, 4, 5, 6, 7, 8].map(count => h('option', { key: count, value: count }, `${count} 个${count === 4 ? '（默认）' : ''}`))),
+          h('option', { value: 0 }, '不限（默认）'), ...[1, 2, 3, 4, 5, 6, 7, 8].map(count => h('option', { key: count, value: count }, `${count} 个`))),
         h('div', { className: 'pstack-setting-label', style: S.name }, '每阶段人数上限'),
         h('select', { style: { ...S.field, ...S.wide }, 'aria-label': '每阶段人数上限', value: draft.discussionAgents,
           onChange: event => setDraft({ ...draft, discussionAgents: Number(event.target.value) }) },
@@ -983,7 +983,7 @@ window.__ModuleLoader__.load({
             // A poll started before a successful save must not undo that save.
             if (revision === updates.revision) HOST_MODE.taskMode = data?.taskMode === true
             setHostAnswer(previous => ({ session: props.sessionId, mode: HOST_MODE.value, execution: HOST_MODE.execution,
-              pollGeneration: issued,
+              pollGeneration: issued, goalStatus: data?.goalStatus,
               taskModeAvailable: HOST_MODE.taskModeAvailable, taskWorker: HOST_MODE.taskWorker,
               taskSwitchLocked: HOST_MODE.taskSwitchLocked, taskSwitchLockedReason: HOST_MODE.taskSwitchLockedReason,
               taskMode: revision === updates.revision ? HOST_MODE.taskMode : previous.taskMode }))
@@ -1009,6 +1009,7 @@ window.__ModuleLoader__.load({
         },
         taskWorker: hostAnswer.session === props.sessionId && hostAnswer.taskWorker,
         taskMode: hostAnswer.session === props.sessionId && hostAnswer.taskMode === true,
+        goalStatus: hostAnswer.session === props.sessionId ? hostAnswer.goalStatus : null,
         taskModeAvailable: hostAnswer.session === props.sessionId ? hostAnswer.taskModeAvailable : undefined,
         taskSwitchLocked: hostAnswer.session === props.sessionId && hostAnswer.taskSwitchLocked === true,
         taskSwitchLockedReason: hostAnswer.session === props.sessionId ? hostAnswer.taskSwitchLockedReason : '',
@@ -1031,9 +1032,109 @@ window.__ModuleLoader__.load({
           background: 'var(--dsw-alias-background-secondary, #333)', color: 'var(--dsw-alias-label-primary)' } }, mark)
     }
 
+    let workspace
+    const goalLabels = { dispatched: '已派发', developing: '开发中', approval: '待审批', repair: '修复中', acceptance: '整体验收',
+      blocked: '已阻塞', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权开发',
+      resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '失败', reported: '已报告' }
+
+    function TaskCenter({ session }) {
+      const [goals, setGoals] = React.useState([])
+      const [error, setError] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [filter, setFilter] = React.useState('all')
+      const [draft, setDraft] = React.useState({})
+      const [version, refresh] = React.useState(0)
+      React.useEffect(() => {
+        const abort = new AbortController()
+        let timer
+        async function load() {
+          try {
+            const res = await fetch(BASE + '/goals?session=' + encodeURIComponent(session), { cache: 'no-store', signal: abort.signal })
+            const data = await res.json()
+            if (!res.ok) throw new Error(data.reason)
+            if (!abort.signal.aborted) setGoals(data.goals)
+          } catch (err) { if (!abort.signal.aborted) setError(err.message) }
+          if (!abort.signal.aborted) timer = setTimeout(load, 3000)
+        }
+        load()
+        return () => { abort.abort(); clearTimeout(timer) }
+      }, [session, version])
+      async function act(goal, action, fields) {
+        setBusy(true)
+        setError('')
+        try {
+          const res = await fetch(BASE + '/goals', { method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-pstack-action': 'task-center' },
+            body: JSON.stringify({ session, goalId: goal.id, revision: goal.revision, action, ...fields }) })
+          if (!res.ok) throw new Error((await res.json()).reason)
+          refresh(v => v + 1)
+        } catch (err) { setError(err.message) } finally { setBusy(false) }
+      }
+      const button = (title, click, selected) => h('button', { key: title, type: 'button', disabled: busy, onClick: click,
+        style: { padding: '4px 8px', margin: '4px 4px 0 0', color: 'inherit', cursor: 'pointer', border: '1px solid #8885',
+          borderRadius: 6, background: selected ? '#33976955' : 'transparent', fontSize: 12 } }, title)
+      const input = (id, placeholder) => h('input', { placeholder, 'aria-label': placeholder,
+        style: { ...S.field, width: '100%', marginTop: 6 }, value: draft[id] || '',
+        onChange: e => setDraft({ ...draft, [id]: e.target.value }) })
+      function question(goal, a) {
+        const decide = answer => act(goal, 'decide', { approvalId: a.id, answer })
+        const upgrade = a.kind === 'upgrade'
+        return h('div', { key: a.id, style: { padding: 9, background: '#b8871720', borderRadius: 8, marginTop: 6 } },
+          h('strong', null, a.taskIds.join(' · '), upgrade ? ' 申请开启 /pstack' : ' 请求决策'),
+          h('div', null, a.question),
+          upgrade ? h('div', null, '开启 Standard 工程流程、多模型协作和独立评审，可能增加 Token 消耗。',
+            button('允许开启 /pstack', () => decide('approve'), true), button('保持 Lite', () => decide('reject')),
+            button('取消任务', () => act(goal, 'cancel', { taskId: a.taskIds[0] }))) :
+            h('div', null, ...a.choices.map(c => button(c, () => decide(c))), input(a.id, '自定义答复'),
+              button('提交答复', () => decide(draft[a.id])),
+              a.authority === 'parent' ? ' 已交父会话处理' : h('span', null,
+                button('交给父会话', () => act(goal, 'delegate', { approvalId: a.id })),
+                button('本需求后续问题也委托', () => act(goal, 'delegate', { approvalId: a.id, future: true })))))
+      }
+      function row(goal, t) {
+        const action = name => act(goal, name, { taskId: t.id })
+        const live = !['failed','completed','cancelled'].includes(t.status)
+        return h('details', { key: t.id, style: { marginTop: 6 } },
+          h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
+            (t.paused ? '暂停' : goalLabels[t.status] || goalLabels[t.phase] || t.status)),
+          h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
+          h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
+          h('div', null, '测试 ', (t.checks || []).map(c => c.suite + (c.passed ? ' ✓' : ' ×')).join(' · '),
+            ' · ', t.tokens ?? '?', ' tokens'),
+          t.sessionId && (workspace?.openSession ? button('打开会话', () => workspace.openSession(t.sessionId)) : t.sessionId),
+          live && button(t.paused ? '恢复' : '暂停', () => action(t.paused ? 'resume' : 'pause')),
+          live && button('取消', () => action('cancel')),
+          t.recovery?.remaining > 0 && button('重试', () => action('retry')),
+          h('details', null, h('summary', null, '资源与验证证据'),
+            h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 11 } }, JSON.stringify({ resource: t.resource,
+              interfaces: t.interfaces, checks: t.checks, report: t.report, result: t.result, review: t.verificationId }, null, 2))))
+      }
+      return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
+        h('strong', null, '任务与审批中心 · ' + goals.length),
+        goals.some(g => g.tasks.some(t => !['failed','completed','cancelled'].includes(t.status))) &&
+          button('停止全部后台需求', () => { if (window.confirm('停止本会话下的所有后台需求？已写入的修改将保留。')) act({}, 'stop-all', {}) }),
+        h('div', null, ...Object.entries({ all: '全部', approval: '审批', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
+          button(label, () => setFilter(key), key === filter))),
+        error && h('div', { role: 'alert', style: { color: '#da7755' } }, error),
+        ...goals.slice().reverse().filter(g => filter === 'all' || g.status === filter).map(g =>
+          h('article', { key: g.id, style: { borderTop: '1px solid #8884', marginTop: 10, paddingTop: 8 } },
+            h('strong', null, g.id + ' · ' + g.title + ' · ' + (goalLabels[g.status] || g.status)),
+            ...g.approvals.filter(a => a.status === 'pending').map(a => question(g, a)),
+            ...g.tasks.map(t => row(g, t)),
+            h('details', null, h('summary', null, '需求与审批记录 · v' + g.revision),
+              h('div', null, g.original), h('div', null, g.criteria.join(' · ')),
+              h('div', null, '接单 ' + (g.usage?.buckets?.intake ?? '?') + ' · 合计 ' + (g.usage?.total ?? '?') + ' tokens' +
+                (g.usage?.incomplete ? '（部分记录）' : '') + ' · ' + Math.round((g.updatedAt - g.createdAt) / 1000) + ' 秒'),
+              ...g.approvals.map(a => h('div', { key: a.id }, a.question + ' · ' + (a.answer || a.status))),
+              g.status !== 'cancelled' && h('div', null, input(g.id, '追加或修改需求'),
+                ...g.tasks.filter(t => t.revision === g.revision && !t.retriedBy && t.role !== 'acceptance').map(t =>
+                  button('更新 ' + t.id, () => act(g, 'revise', { prompt: draft[g.id], taskIds: [t.id] }))),
+                !['verified','cancelled'].includes(g.status) && button('取消整个需求', () => act(g, 'cancel-goal', {})))))))
+    }
+
     function ModeMark(props) {
       const typed = readTyped(props)
-      const { mode: hostMode, execution, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
+      const { mode: hostMode, execution, goalStatus, taskMode, taskWorker, taskModeAvailable, taskSwitchLocked,
         hostPollGeneration, blockIssuedPolls, setTaskMode } = useHostMode(props, typed)
       const busy = useBusy(props)
 
@@ -1045,7 +1146,7 @@ window.__ModuleLoader__.load({
         : newest === 'on'
           ? true
           : gate === 'always'
-      const working = busy || (execution?.participants?.length ?? 0) > 0
+      const working = busy || (!goalStatus && (execution?.participants?.length ?? 0) > 0)
       const showModels = working && !!(execution?.coordinator || execution?.participants?.length)
       const [modeNode, setModeNode] = React.useState(null)
       const [modeWidth, setModeWidth] = React.useState(0)
@@ -1226,7 +1327,7 @@ window.__ModuleLoader__.load({
         style: { width: 30, height: 18, padding: 2, boxSizing: 'border-box', borderRadius: 10, flexShrink: 0,
           background: switchValue ? 'var(--dsw-alias-state-success-primary, #2f9e44)' : 'var(--dsw-alias-label-quaternary, #5a5a5a)' } },
         h('span', { style: { display: 'block', width: 14, height: 14, borderRadius: '50%', background: '#fff',
-          transform: switchValue ? 'translateX(12px)' : 'translateX(0)', transition: 'transform 120ms ease' } })))) : null
+          transform: switchValue ? 'translateX(12px)' : 'translateX(0)', transition: 'transform 120ms ease' } }))), taskMode && !taskWorker && h(TaskCenter, { key: props.sessionId, session: props.sessionId })) : null
       return h('div', {
         title: '/pstack：多模型协作',
         'data-pstack-mode-mark': '',
@@ -1245,7 +1346,7 @@ window.__ModuleLoader__.load({
           if (menuOpen) { setMenu(null); return }
           const rect = event.currentTarget.getBoundingClientRect()
           const width = window.innerWidth || 1024, height = window.innerHeight || 768
-          const menuWidth = Math.min(260, Math.max(0, width - 16))
+          const menuWidth = Math.min(taskMode ? 430 : 260, Math.max(0, width - 16))
           setMenu({ session: props.sessionId, width: menuWidth,
             left: Math.max(8, Math.min(rect.left, width - menuWidth - 8)),
             ...(rect.top >= 88
@@ -1259,7 +1360,8 @@ window.__ModuleLoader__.load({
         alt: working ? 'pstack 任务执行中' : 'pstack 已开启',
         style: { width: 18, height: 18, borderRadius: '50%', objectFit: 'cover', display: 'block' },
       })),
-      working ? '执行中' : '空闲中',
+      goalStatus ? (busy ? '执行中' : '可接单') + ' · 后台 ' + goalStatus.active + (goalStatus.pending ? ' · 待审批 ' + goalStatus.pending : '') +
+        (goalStatus.blocked ? ' · 阻塞 ' + goalStatus.blocked : '') + ' · 验收通过 ' + goalStatus.verified : working ? '执行中' : '空闲中',
       h('svg', { width: 14, height: 14, viewBox: '1 1 14 14', fill: 'none', stroke: 'currentColor',
         strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
         className: `pstack-mode-chevron${menuOpen ? ' pstack-mode-chevron-open' : ''}`,
@@ -2218,6 +2320,7 @@ window.__ModuleLoader__.load({
     const inject = ['slots']
 
     function apply(ctx) {
+      workspace = ctx.get?.('uiWorkspace')
       const installUsageMerge = () => {
         if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function'
           || typeof document.head.appendChild !== 'function') return undefined

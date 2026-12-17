@@ -83,7 +83,7 @@ const taskArgs = { title: 'Implement thing', prompt: 'Edit source and test.', wr
 
 test('tools default off, durable opt-in, safe identities and unknown sessions', async t => {
   const f = await fixture(t)
-  assert.equal(f.definitions.size, 6)
+  assert.equal(f.definitions.size, 8)
   for (const { definition, argumentCount } of f.definitions.values()) {
     assert.equal(typeof definition.output.schema.type, 'string')
     assert.equal(argumentCount, 2)
@@ -106,7 +106,7 @@ test('tools default off, durable opt-in, safe identities and unknown sessions', 
 
 test('late optional services enable already registered task tools dynamically', async t => {
   const f = await fixture(t, { deferServices: ['sessionController', 'sessions'] })
-  assert.deepEqual([...f.definitions.keys()], [...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
+  assert.deepEqual([...f.definitions.keys()], ['pstack_work', 'pstack_check', ...['create', 'control', 'output', 'status', 'batch'].map(name => `pstack_task_${name}`), 'pstack_resource'])
   assert.equal(f.tasks.enabled, false)
   assert.equal(f.tasks.visible(f.root), false)
   for (const { definition } of f.definitions.values()) {
@@ -767,7 +767,7 @@ test('a malformed worker record settles the abort cascade without an unhandled r
 })
 
 test('taskConcurrency defaults and clamps without a global taskMode', () => {
-  assert.equal(normalizeConfig({}).taskConcurrency, 4)
+  assert.equal(normalizeConfig({}).taskConcurrency, 0)
   assert.equal(normalizeConfig({ taskConcurrency: 99 }).taskConcurrency, 8)
   assert.equal(normalizeConfig({ taskConcurrency: -2 }).taskConcurrency, 1)
   assert.equal(normalizeConfig({ taskConcurrency: 2.8 }).taskConcurrency, 2)
@@ -2591,4 +2591,296 @@ test('workspace Stop sends sibling cancellations without waiting for a stalled c
   assert.equal(f.states.get(b.sessionId).running, false)
   gate.resolve()
   assert.deepEqual((await f.tasks.list(f.root)).map(task => task.status), ['cancelled', 'cancelled'])
+})
+
+async function fullFixture(t, options = {}) {
+  const f = await fixture(t, { concurrency: 0, ...options })
+  await f.tasks.setEnabled('root', true)
+  const controller = f.services.sessionController
+  const prompt = controller.prompt
+  controller.prompt = request => {
+    f.states.get(request.sessionId).running = true
+    return prompt(request)
+  }
+  const run = (name, agent, args, extra) => f.definitions.get(name).definition.execute(args, {
+    agent, signal: new AbortController().signal, ...extra })
+  const dispatch = async (title, extra = {}) => {
+    let concluded = false
+    const receipt = await run('pstack_task_create', f.root, { title, prompt: title, ...extra },
+      { callId: title, concludeTurn() { concluded = true } })
+    assert.equal(concluded, true)
+    return receipt
+  }
+  const work = (task, args) => run('pstack_work', f.agents.get(task.sessionId), args)
+  const check = task => run('pstack_check', f.agents.get(task.sessionId), { suite: 'node' })
+  f.services.tools.execute = async request => {
+    const cmd = JSON.parse(request.calls[0].arguments).command
+    assert.match(cmd, /sandbox-exec|bwrap/)
+    assert.match(cmd, /node --test$/)
+    return { results: [{ result: { isError: false, value: { exitCode: 0, stdout: { text: 'tests 1 passed' } } } }] }
+  }
+  const stop = task => {
+    const session = f.agents.get(task.sessionId).session
+    session.append('turn/end', { reason: { kind: 'completed' } })
+    f.states.get(task.sessionId).running = false
+  }
+  const view = () => f.tasks.full.center('root')
+  const sync = () => f.tasks.list(f.root)
+  const plan = (task, path, extra = {}) => work(task, { action: 'register', plan: 'edit', writeScopes: [path], ...extra })
+  const finish = async task => {
+    await check(task)
+    await work(task, { action: 'report', verdict: 'PASS', evidence: 'suite passed' })
+    stop(task)
+    await sync()
+  }
+  const start = async (title, extra) => f.started(dispatch(title, extra))
+  const control = (goalId, args, actor) => f.tasks.full.control('root', { goalId, ...args }, actor)
+  return { ...f, dispatch, start, work, check, plan, stop, view, sync, finish, control }
+}
+
+test('Full intake commits ten independent Lite jobs without waiting, deduplicates and guards design', async t => {
+  const f = await fullFixture(t)
+  const requests = Array.from({ length: 10 }, (_, i) => 'goal' + i)
+  const receipts = await Promise.all(requests.map(title => f.dispatch(title)))
+  assert.equal((await f.dispatch(requests[0])).goalId, receipts[0].goalId)
+  const tasks = await Promise.all(receipts.map(r => f.started(r)))
+  assert.equal(tasks.filter(t => t.mode === 'lite' && t.status === 'running').length, 10)
+  assert.equal(f.calls.filter(([kind]) => kind === 'wait').length, 0)
+  assert.equal((await f.view()).goals.length, 10)
+  const agent = f.agents.get(tasks[0].sessionId)
+  assert.equal(f.tasks.visible(agent), false)
+  for (const name of ['bash','write','workflow','subagent','pstack_implement','pstack_task_create']) {
+    assert.ok(f.tasks.full.denial({ agent, name }, agent.session), name)
+  }
+  assert.ok(f.tasks.full.denial({ agent: f.root, name: 'wait_agent' }, f.root.session))
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'a' }))
+  await f.plan(tasks[0], 'a')
+  assert.equal(f.tasks.writeDenial(agent.session, f.cwd, { path: 'a' }), undefined)
+  assert.ok(f.tasks.writeDenial(agent.session, f.cwd, { path: 'b' }))
+  await f.plan(tasks[0], 'b')
+  assert.equal(f.tasks.writeDenial(agent.session, f.cwd, { path: 'b' }), undefined)
+  await assert.rejects(f.work(tasks[0], { action: 'report', verdict: 'PASS', evidence: 'self report' }), /evidence/)
+  const restored = f.make()
+  assert.equal((await restored.full.center('root')).goals.length, 10)
+  assert.equal(restored.assignment(agent.session).mode, 'lite')
+})
+
+test('Full plans serialize cross-goal conflicts and resume on release, with independent acceptance and repair', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('A'), b = await f.start('B')
+  await f.plan(a, 'src')
+  assert.equal((await f.plan(b, 'src/a')).parked, 'resources')
+  f.stop(b)
+  await f.sync()
+  assert.equal((await f.view()).goals[1].tasks[0].status, 'parked')
+  await f.finish(a)
+  const group = (await f.view()).goals[0]
+  assert.equal(group.status, 'acceptance')
+  assert.equal((await f.started((await f.view()).goals[1].tasks[0])).status, 'running')
+  const acceptance = await f.started(group.tasks.at(-1))
+  assert.equal(acceptance.mode, 'standard')
+  assert.ok(f.tasks.writeDenial(f.agents.get(acceptance.sessionId).session, f.cwd, { path: 'src' }))
+  await f.work(acceptance, { action: 'report', verdict: 'ISSUES', taskId: a.id, evidence: 'broken contract' })
+  f.stop(acceptance)
+  await f.sync()
+  const repair = await f.started((await f.view()).goals[0].tasks.at(-1))
+  assert.equal(repair.role, 'repair')
+  await f.plan(repair, 'other')
+  await f.finish(repair)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await f.check(review)
+  await f.work(review, { action: 'report', verdict: 'PASS', evidence: 'integration passed', coverage: ['integration passed'] })
+  finishChild(f, review)
+  f.stop(review)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].status, 'verified')
+})
+
+test('Full upgrade can only be approved by the user, does not occupy a slot and cannot enable recursive workers', async t => {
+  const f = await fullFixture(t, { concurrency: 1 })
+  const a = await f.start('upgrade')
+  await f.work(a, { action: 'upgrade', question: 'Need review' })
+  f.stop(a)
+  await f.sync()
+  const b = await f.start('next')
+  const request = { action: 'decide', approvalId: (await f.view()).goals[0].approvals[0].id, answer: 'approve' }
+  await assert.rejects(f.control(a.goalId, request), /User approval/)
+  await f.control(a.goalId, request, 'user')
+  await assert.rejects(f.control(a.goalId, request, 'user'), /Stale/)
+  await f.control(b.goalId, { action: 'cancel', taskId: b.id })
+  const resumed = await f.started((await f.view()).goals[0].tasks[0])
+  assert.equal(resumed.mode, 'standard')
+  assert.equal(resumed.sessionId, a.sessionId)
+  const owner = f.agents.get(a.sessionId)
+  assert.ok(f.tasks.full.denial({ agent: owner, name: 'pstack_task_create' }, owner.session))
+  await f.plan(a, 'src')
+  assert.equal(f.tasks.full.denial({ agent: owner, name: 'pstack_implement' }, owner.session), undefined)
+  assert.ok(f.tasks.full.denial({ agent: { session: { id: 'nested' } }, name: 'subagent' }, owner.session))
+})
+
+test('Full question delegation, denial, amendments and cyclic dependencies', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('two', { tasks: [taskArgs, taskArgs] })
+  const [a,b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.work(a, { action: 'upgrade', question: 'May I?' })
+  f.stop(a)
+  await f.sync()
+  const decision = (await f.view()).goals[0].approvals[0]
+  await f.control(a.goalId, { action: 'decide', approvalId: decision.id, answer: 'reject' }, 'user')
+  await f.started((await f.view()).goals[0].tasks[0])
+  await assert.rejects(f.work(a, { action: 'upgrade', question: 'Again?' }), /declined/)
+  await f.work(a, { action: 'question', question: 'Choose contract', choices: ['JSON','YAML'] })
+  f.stop(a)
+  await f.sync()
+  const approvalId = (await f.view()).goals[0].approvals.at(-1).id
+  await f.control(a.goalId, { action: 'delegate', approvalId }, 'user')
+  await f.control(a.goalId, { action: 'decide', approvalId, answer: 'JSON' })
+  await f.started((await f.view()).goals[0].tasks[0])
+  await f.plan(a, 'src', { dependencies: [b.id] })
+  await assert.rejects(f.plan(b, 'docs', { dependencies: [a.id] }), /Cyclic/)
+  await f.control(a.goalId, { action: 'revise', taskIds: [a.id], prompt: 'Change scope' })
+  const revised = (await f.view()).goals[0]
+  assert.equal(revised.revision, 2)
+  assert.equal(revised.tasks.filter(row => row.revision === 2).length, 2)
+  await f.started(revised.tasks.at(-1))
+})
+
+test('Full acceptance requires fresh proof per criterion and declared project suites', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('stale')
+  await f.plan(a, 'src')
+  await f.finish(a)
+  const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await f.check(review)
+  const report = { action: 'report', verdict: 'PASS', evidence: 'checked' }
+  await assert.rejects(f.work(review, report), /coverage/)
+  await writeFile(join(f.cwd, 'changed.js'), 'change')
+  await assert.rejects(f.work(review, { ...report, coverage: ['proof'] }), /evidence|changed/)
+  await f.check(review)
+  await assert.rejects(f.work(review, { ...report, coverage: ['proof'] }), /changed/)
+  await writeFile(join(f.cwd, 'package.json'), JSON.stringify({ scripts: { 'test:integration': 'node --test' } }))
+  const b = await f.start('manifest')
+  await f.plan(b, 'docs')
+  await f.finish(b)
+  const other = await f.started((await f.view()).goals[1].tasks.at(-1))
+  await f.check(other)
+  await assert.rejects(f.work(other, { ...report, coverage: ['proof'] }), /mandatory/)
+})
+
+test('Full acceptance bounds repair cycles and stops after two unsuccessful repairs', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('defect')
+  await f.plan(a, 'src')
+  await f.finish(a)
+  for (let n = 0; n < 3; n++) {
+    const review = await f.started((await f.view()).goals[0].tasks.at(-1))
+    assert.equal(review.role, 'acceptance')
+    await f.work(review, { action: 'report', verdict: 'ISSUES', taskId: a.id, evidence: 'broken' })
+    f.stop(review)
+    await f.sync()
+    if (n === 2) break
+    const repair = await f.started((await f.view()).goals[0].tasks.at(-1))
+    await f.plan(repair, 'src')
+    await f.finish(repair)
+  }
+  const goal = (await f.view()).goals[0]
+  assert.equal(goal.repairs, 2)
+  assert.equal(goal.status, 'blocked')
+})
+
+test('Full revisions expire pending approvals, pause and cancellation are scoped, stop-all is user-only', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('approval')
+  await f.work(a, { action: 'upgrade', question: 'Need review' })
+  f.stop(a)
+  await f.sync()
+  const approvalId = (await f.view()).goals[0].approvals[0].id
+  await f.control(a.goalId, { action: 'revise', taskIds: [a.id], prompt: 'new scope' })
+  await assert.rejects(f.control(a.goalId, { action: 'decide', approvalId, answer: 'approve' }, 'user'), /Stale/)
+  await f.started((await f.view()).goals[0].tasks.at(-1))
+  const b = await f.start('independent')
+  await f.control(b.goalId, { action: 'pause', taskId: b.id })
+  assert.equal((await f.view()).goals[1].tasks[0].paused, true)
+  await f.control(b.goalId, { action: 'resume', taskId: b.id })
+  await f.started((await f.view()).goals[1].tasks[0])
+  await f.control(a.goalId, { action: 'cancel-goal' })
+  assert.equal(f.states.get(b.sessionId).running, true)
+  const c = await f.start('also active')
+  await assert.rejects(f.control(null, { action: 'stop-all' }), /User approval/)
+  const result = await f.control(null, { action: 'stop-all' }, 'user')
+  assert.deepEqual(result.stopped, [b.goalId, c.goalId])
+  assert.ok((await f.view()).goals.every(g => g.status === 'cancelled'))
+})
+
+test('Full routes incompatible declared interfaces to the coordinator and requires a new plan', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('contract', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  await f.plan(a, 'api', { interfaces: ['load(id)'] })
+  const result = await f.plan(b, 'ui', { interfaces: ['load(name)'] })
+  assert.equal(result.parked, 'approval')
+  f.stop(b)
+  await f.sync()
+  const decision = (await f.view()).goals[0].approvals[0]
+  assert.equal(decision.authority, 'parent')
+  assert.equal(decision.kind, 'conflict')
+  await f.control(goal.goalId, { action: 'decide', approvalId: decision.id, answer: 'Use load(id)' })
+  const resumed = await f.started((await f.view()).goals[0].tasks[1])
+  const session = f.agents.get(resumed.sessionId).session
+  assert.ok(f.tasks.writeDenial(session, f.cwd, { path: 'ui/a' }))
+  await f.plan(resumed, 'ui', { interfaces: ['load(id)'] })
+  assert.equal(f.tasks.writeDenial(session, f.cwd, { path: 'ui/a' }), undefined)
+})
+
+test('Full isolates the user message, combines matching questions and keeps the parent free on abort', async t => {
+  const f = await fullFixture(t)
+  f.tasks.full.notice(f.root, [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'original private wording' }] }])
+  const goal = await f.dispatch('interpreted task', { tasks: [taskArgs, taskArgs] })
+  const [a, b] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  for (const [, request] of f.calls.filter(([kind]) => kind === 'prompt')) {
+    assert.doesNotMatch(request.content[0].text, /original private wording/)
+  }
+  f.ctx.hooks.get('session/event')(f.root.session, { type: 'turn/end', data: { reason: { kind: 'aborted' } } })
+  for (const task of [a, b]) {
+    await f.work(task, { action: 'question', question: 'Which format?', choices: ['JSON', 'YAML'] })
+    f.stop(task)
+  }
+  await f.sync()
+  const group = (await f.view()).goals[0]
+  assert.equal(group.original, 'original private wording')
+  assert.equal(group.approvals.length, 1)
+  assert.equal(group.approvals[0].authority, 'user')
+  assert.deepEqual(group.approvals[0].taskIds, [a.id, b.id])
+  await f.control(goal.goalId, { action: 'decide', approvalId: group.approvals[0].id, answer: 'JSON' }, 'user')
+  const resumed = await Promise.all((await f.view()).goals[0].tasks.map(task => f.started(task)))
+  assert.ok(resumed.every(task => task.status === 'running'))
+})
+
+test('Full task center API binds approvals to a session and rejects cross-site or obsolete requests', async t => {
+  const f = await fullFixture(t), mounts = []
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, undefined, f.tasks)
+  const a = await f.start('approval UI')
+  await f.work(a, { action: 'upgrade', question: 'Request /pstack' })
+  f.stop(a)
+  await f.sync()
+  const request = async (body, headers = {}) => {
+    let status, value
+    await mounts[0].handler({ url: '/api/dsh-pstack/goals?session=root', method: body ? 'POST' : 'GET',
+      headers, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } },
+      { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  const group = (await request()).value.goals[0]
+  const body = { session: 'root', goalId: group.id, revision: group.revision, action: 'decide',
+    approvalId: group.approvals[0].id, answer: 'approve' }
+  const headers = { 'x-pstack-action': 'task-center' }
+  assert.equal((await request(body)).status, 403)
+  assert.equal((await request(body, { ...headers, 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await request({ ...body, session: a.sessionId }, headers)).status, 409)
+  assert.equal((await request({ ...body, revision: 0 }, headers)).status, 409)
+  assert.equal((await request(body, headers)).status, 200)
+  assert.equal((await request(body, headers)).status, 409)
+  const worker = await f.started((await f.view()).goals[0].tasks[0])
+  assert.equal(worker.mode, 'standard')
 })

@@ -85,7 +85,7 @@ export const Config = schema === undefined
     exitCompactMinTokens: schema.number().min(0).default(8000)
       .description('退出模式时触发原生压缩的历史 Token 门槛，不计系统提示。默认 8000；短对话不付摘要成本。'),
     humanConfirmation: schema.boolean().default(false).description('讨论结果由用户二次确认；在各方案底部显示选择按钮。'),
-    taskConcurrency: schema.number().min(1).max(8).default(4).description('多会话任务并发数，整数 1–8；任务模式通过会话开关单独开启。'),
+    taskConcurrency: schema.number().min(0).max(8).default(0).description('多会话默认不限并发（0），可指定 1–8。'),
     discussionAgents: schema.number().min(1).max(5).default(3).description('每阶段参与 Agent 的人数上限，整数 1–5，默认 3；工作阶段默认使用上限，独立评审阶段默认 1。'),
     efforts: schema
       .object(

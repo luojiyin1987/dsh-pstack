@@ -991,3 +991,20 @@ test('a hung native interrupt cannot delay other descendants and repeated IDs ar
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(called, ['slow', 'sibling'])
 })
+
+test('Full coordinator intake ends without a workspace review or settlement of background workers', async t => {
+  const f = await fixture(t)
+  let settlements = 0
+  f.runtime.attachWorkspaceTasks({
+    assignment: () => null, visible: () => true, full: { notice: () => 'FULL COORDINATOR', status: () => ({ active: 1 }) },
+    closeoutIssues: async () => { settlements++; return [] },
+  })
+  const messages = [{ source: { kind: 'user' }, content: [{ type: 'text', text: 'Implement this' }] }]
+  const result = await f.hooks.get('agent/pre-step')[0](
+    { agent: f.agent, messages, modelSelection: f.agent.options, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages }))
+  assert.match(JSON.stringify(result.messages.at(-1)), /FULL COORDINATOR/)
+  await f.hooks.get('agent/turn-stopping')[0]({ agent: f.agent })
+  assert.equal(settlements, 0)
+  assert.ok(!f.runtime.query('parent').closeout)
+})

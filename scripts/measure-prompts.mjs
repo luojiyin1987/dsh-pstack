@@ -78,7 +78,7 @@ async function measure(config, profile) {
   const tasks = registerWorkspaceTasks(ctx, settings, runtime)
   await tasks.setEnabled('root', true)
   samples.taskModeTools = catalog()
-  let task = await tasks.create(agent, { title: 'Update', prompt: 'Update src/main.js and test it.', writeScopes: ['src'] })
+  let task = await tasks.full.dispatch(agent, { title: 'Update', prompt: 'Update src/main.js and test it.' }, 'measure')
   const deadline = Date.now() + 3000
   while (task.status === 'starting' && Date.now() < deadline) {
     await delay(10)

@@ -6,8 +6,8 @@ DSH pstack brings Lauren Tan's pstack workflow to DeepSeek Harness. Use `/pstack
 
 - **Model routing.** Assign models and reasoning effort to five roles or choose from strong, medium and weak model pools. Preflight checks which routes are available.
 - **Multi-agent discussion.** See each agent's progress and conclusions side by side. You can choose a proposal before work continues. The participant limit is 1–5 per stage, with a default of 3.
-- **Multi-session work.** Run up to 8 worker sessions in parallel, with a default limit of 4. Each worker can run its own multi-agent discussion. Only the parent session schedules workers.
-- **Verification.** Research agents run read-only. Optional Codex or Cursor CLI review checks the assigned module against its starting state. The parent verifies the integrated result.
+- **Multi-session work.** Dispatch independent Lite workers, approve Standard upgrades and track integration acceptance in the task center. Concurrency defaults to unlimited.
+- **Verification.** Research agents run read-only. Optional Codex or Cursor CLI review checks the assigned module against its starting state. An independent acceptance session checks the integrated result in Full mode.
 - **Project actions.** Put build, test or push commands in a workspace-local `pstack.actions.json`; they appear as compact shortcuts above the composer, with confirmation and captured output.
 
 ## Install
@@ -72,13 +72,11 @@ You can create a pill from the composer with the `/pill` skill: `/pill [<scope>]
 
 ```text
 Assign orders and inventory to separate sessions. Run their unit tests in parallel.
-Both need the same staging database. Let one session at a time run integration tests,
-then verify both modules together and report any unresolved issues.
+Register the shared schema before editing it. Check the order and inventory contracts
+together with offline integration tests and report any unresolved issues.
 ```
 
-Workers with overlapping or unspecified write scopes run in sequence. The coordinator can schedule [exclusive resources](docs/GUIDE.md#exclusive-resources) such as databases, license seats or devices for just the steps that need them. The panel shows occupancy, queue length, peak usage and utilization. Scheduling applies within one coordinator's task tree. External processes and arbitrary shell commands can bypass it.
-
-Task intake is non-blocking: submit several requests in a row and each spawns its own session without waiting. Tasks that edit the exact same file mark it in `preemptiveFiles` so the edit step alone is serialized by a file lease. Use `pstack_task_batch` to read the aggregate and close the batch; the normal `pstack_verify` remains the CR.
+Workers register their own scopes after design and acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) at the contested step. The coordinator can take another request after dispatch. Follow approvals and final verification in the task center.
 
 ## Documentation and development
 

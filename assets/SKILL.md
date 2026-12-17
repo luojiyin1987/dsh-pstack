@@ -41,13 +41,9 @@ Before parallel work state criteria, scopes and whether to compare or combine. U
 
 ## Shared sessions
 
-Only the root schedules sessions and integrates Git. Before `pstack_task_create`, identify contention and capacity. Prefer isolation. Share reads. Declare resourcePools with stable non-secret interchangeable candidate IDs and optional dedicated guardTools. Assume one unit if unsure. Use disjoint relative writeScopes. Overlap or missing scopes serialize except exact shared files in both tasks' writeScopes and preemptiveFiles. Shell retains host permissions.
+A FULL COORDINATOR notice overrides normal implementation and delivery instructions. Capture each engineering request in one `pstack_task_create` call with objective, constraints, acceptance criteria and optional independent tasks. Announce dispatch first. The receipt ends intake. Never wait, poll, implement or claim delivery. Use `pstack_task_status` and `pstack_task_output` only on request. Use `pstack_task_control` to revise affected tasks or answer delegated decisions. `pstack_task_batch` covers legacy batches.
 
-Prepare independently. At the contested step workers acquire all required pools together via pstack_resource. Use granted IDs only. Busy grants nothing. Retry after independent work. Re-read leased files before editing. Stop operations and release by leaseId after writes finish, even on failure. Never delegate or detach resource use. Route competing coordinator work through workers. Reschedule new conflicts before access. Allocation proves no test result.
-
-Track queued/starting IDs via pstack_task_status. Set timeoutSeconds to wait. Use resourceAudit for timings and nextOffset for pagination. Check dispatch baseline and write hashes. Inspect status and pstack_task_output before pstack_task_control retry. Fix the cause first. At most two retries per chain. Only verified successors clear failures. Cancel retains edits and leases until idle. Retry cancellation errors.
-
-Batches span turns, 32 attempts each. Use pstack_task_batch status, close after settlement, history for archives. Inspect closed batches by batchId. Verify reviewScope separately. Workers share the directory, never stage, commit, switch, reset, revert others or push. Use assigned logs and independent discussions.
+Workers follow their assignment. Lite needs user approval to enter Standard. Design read-only, register scopes before editing, re-read on grant. Acquire all required pools together via pstack_resource only at the contested step. Use granted IDs, stop and release even on failure. Never delegate a lease, schedule sessions, stage, commit, reset or push. Only independent acceptance can verify an entire goal.
 
 ## Delivery
 

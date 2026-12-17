@@ -490,3 +490,19 @@ test('overlapping delegates get a passive panel and public summary without affec
   assert.equal(f.panel.query('parent', 'auto-four'), null)
   assert.equal(f.panel.query('parent', 'panel-1').agents.length, 1)
 })
+
+test('managed Standard workers cannot bypass the configured stage limit', async () => {
+  const f = fixture({ discussionAgents: 1, runtime: { assignment: () => ({ goalId: 'G-1' }), isActive: () => true } })
+  const dispatch = body => f.dispatch({}, body, f.parent, 'pstack_delegate')
+  const denied = await dispatch(() => assert.fail('no stage'))
+  assert.equal(denied.error.info.code, 'PSTACK_PARTICIPANT_LIMIT')
+  await assert.rejects(f.call({ action: 'start', title: 'oversize', participants: 2 }), /integer/)
+  await f.call({ action: 'start', title: 'normal' })
+  const first = await dispatch(() => {
+    f.startChild('first')
+    return { isError: false }
+  })
+  assert.equal(first.isError, false)
+  const second = await dispatch(() => assert.fail('over limit'))
+  assert.equal(second.error.info.code, 'PSTACK_PARTICIPANT_LIMIT')
+})

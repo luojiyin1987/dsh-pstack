@@ -40,7 +40,7 @@ encoder = tiktoken.get_encoding("gpt2")
 print({k: len(encoder.encode_ordinary(v)) for k, v in json.load(sys.stdin).items()})'
 ```
 
-Compare revisions on the same host and path. Samples can include absolute paths. For one entry, add Entry, Preflight and Tools for the same profile. Entry already contains the workflow. Task mode replaces the ordinary tool list. For a worker, count workerKickoff, workerRules and workflow. The two receipts represent separate runs with 20 or 5,000 events.
+Compare revisions on the same host and path. Samples can include absolute paths. For one entry, add Entry, Preflight and Tools for the same profile. Entry already contains the workflow. Task mode replaces the ordinary tool list. The Lite kickoff is measured as workerKickoff. Standard additionally loads workerRules and workflow. The two receipts represent separate runs with 20 or 5,000 events.
 
 These counts measure plugin text before host formatting, truncation and caching. Actual usage also depends on the provider tokenizer, conversation, extra checks, tool traffic, reasoning and generated answers. Evaluate latency and task quality with the same model and tasks before drawing conclusions about them.
 

@@ -150,6 +150,11 @@ function loadClient({ gate = 'gated', host = {}, notes = new Map(), withEffect =
     console: { info: () => {}, error: (...args) => { host.consoleErrors = [...(host.consoleErrors ?? []), args] }, warn: () => {} },
     fetch: async (url, options) => {
       if (String(url).includes('/mode?') && host.modeResponse) return host.modeResponse()
+      if (String(url).includes('/goals?')) return { ok: true, json: async () => ({ goals: host.goals ?? [] }) }
+      if (String(url).endsWith('/goals')) {
+        host.lastDecision = { ...JSON.parse(options.body), via: options.headers['x-pstack-action'] }
+        return { ok: true }
+      }
       if (String(url).endsWith('/task-mode')) {
         const request = JSON.parse(options.body)
         host.taskModePosts = [...(host.taskModePosts ?? []), { ...request, credentials: options.credentials, method: options.method }]
@@ -891,7 +896,7 @@ if (card !== undefined) {
   let popup = find(node => node.props?.['data-pstack-mode-menu'] === '')
   if (!popup || !JSON.stringify(popup).includes('多会话任务模式') || control()?.props['aria-checked'] !== false) failures.push('task menu lacks its initially off switch')
   if (switchTrack()?.props.style?.background !== 'var(--dsw-alias-label-quaternary, #5a5a5a)') failures.push('off task switch lost its neutral track background')
-  if (popup?.props.style.left !== 756 || popup?.props.style.width !== 260) failures.push('task menu leaves horizontal viewport bounds')
+  if (popup?.props.style.left + popup?.props.style.width !== 1016 || popup?.props.style.width !== 260) failures.push('task menu leaves horizontal viewport bounds')
   if (popup?.props.style.position !== 'fixed' || popup?.props.style.bottom !== 768 - triggerRect.top + 6
     || popup?.props.style.top !== undefined || popup?.props.style.maxHeight !== triggerRect.top - 14) failures.push('task menu is not anchored just above its trigger')
   const inside = {}, popupTarget = { contains: value => value === inside || value === popupTarget }
@@ -914,6 +919,23 @@ if (card !== undefined) {
   if (control()?.props['aria-checked'] !== true || !switchTrack()?.props.style?.background?.includes('--dsw-alias-state-success-primary')) failures.push('on task switch lacks its success track background')
   instance.advanceTime(220)
   if (control()?.props['aria-checked'] !== true) failures.push('successful task mode change bounced back')
+  host.goals = [{ id: 'G-1', title: 'Intake', revision: 2, status: 'approval', criteria: ['works'], tasks: [
+    { id: 'task-1', title: 'Implement', mode: 'lite', status: 'parked', writeScopes: [] }],
+    approvals: [{ id: 'question', kind: 'upgrade', taskIds: ['task-1'], status: 'pending', question: 'Need review' }] }]
+  const center = () => {
+    const component = find(node => node.type?.name === 'TaskCenter')
+    return nodes(component?.type(component.props))
+  }
+  center()
+  await instance.settle()
+  const allow = center().find(node => node.children.includes('允许开启 /pstack'))
+  if (!allow) failures.push('no actionable upgrade request in task center')
+  else {
+    await allow.props.onClick()
+    const decision = host.lastDecision
+    if (decision.session !== props.sessionId || decision.revision !== 2 || decision.goalId !== 'G-1' ||
+        decision.approvalId !== 'question' || decision.answer !== 'approve' || decision.via !== 'task-center') failures.push('invalid task center decision')
+  }
   for (const cause of ['busy', 'participants', 'host']) {
     props.useSessionStatus = () => cause === 'busy' ? 'running' : 'idle'
     host.execution = { participants: cause === 'participants' ? [{ id: 'worker' }] : [] }
@@ -967,7 +989,7 @@ if (card !== undefined) {
   popup = find(node => node.props?.['data-pstack-mode-menu'] === '')
   if (popup?.props.style.position !== 'fixed' || popup?.props.style.top !== triggerRect.bottom + 6
     || popup?.props.style.bottom !== undefined || popup?.props.style.maxHeight !== 768 - triggerRect.bottom - 14
-    || popup?.props.style.left !== 756) failures.push('top-edge task menu is not anchored below its trigger within the viewport')
+    || popup?.props.style.left + popup?.props.style.width !== 1016) failures.push('top-edge task menu is not anchored below its trigger within the viewport')
   instance.dispatch('keydown', { key: 'Escape' }); render()
   open(); instance.dispatch('pointerdown', { target: {} }); render()
   if (control()) failures.push('outside pointerdown did not close task menu')
