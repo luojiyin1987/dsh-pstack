@@ -1,6 +1,6 @@
 {
   "name": "ds-harness-pstack",
-  "version": "0.70.1",
+  "version": "0.70.2",
   "description": "Coordinate multiple models and agents in DeepSeek Harness. Dispatch work to parallel sessions, approve workflow upgrades and verify the integrated result.",
   "type": "module",
   "license": "MIT",
