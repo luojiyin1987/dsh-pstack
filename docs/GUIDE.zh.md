@@ -193,3 +193,11 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 输入框上方的“待办计划”来自 `todo_write`，不代表子代理队列。Agent 空闲时显示“本轮已结束 · N 项计划未完成”，不把历史清单继续显示为正在执行。结束本轮、调用 `pstack_closeout` 或退出 `/pstack-off` 时，遗留的 `in_progress` 自动回到 `pending`，内容和已有完成状态保留。宿主目前没有暂停或取消枚举，因此未完成工作仍按待处理保存。
 
 交付前应通过 `todo_write` 核实整份清单：仅完成项标为 `completed`，未完成项保留并说明原因，明确取消的事项先向用户说明再移出清单。存在未完成计划时，`pstack_closeout` 返回 `NOT_VERIFIED`；更新清单后可重试，旧的计划告警不会阻挡已完成的任务。面板文案通过公开插槽提供，不修改宿主安装文件。
+
+### 按任务比较用量
+
+每次协调会话开始 pstack 任务时，插件按任务 ID 记录一次运行，汇总原生子代理、工作会话、批次、重试、模型用量、工具结果和验证结论。默认位置为 `$DSH_HOME/pstack/runs/<工作区路径哈希>/`（默认主目录 `~/.dsh`），每个工作区保留最近更新的 30 条。用 `PSTACK_RUNS_KEEP` 调整数量，`PSTACK_RUNS=0` 停用，或给插件和命令行设置同一个 `PSTACK_RUNS_ROOT` 指定存储目录。
+
+在插件仓库运行 `npm run runs -- list`，将 `list` 换成 `show ID` 查看明细、`diff OLD NEW` 比较两次运行、`export ID` 显式导出到 `.pstack/runs/ID.json`。在其他项目根目录使用 `node /插件路径/scripts/pstack-runs.mjs list`。记录不含提示词、命令正文、工具参数和输出。对外分享前请检查会话和模型标识。
+
+工具用量按发起调用的模型步骤统计，同一步的多个工具合并计算。路径不同时，不能把总差额全部归因于提示词压缩。缺失数据用问号或 `INCOMPLETE` 标出，已知合计可能只覆盖部分调用。插件重载后，中断记录保留为未完成，从下一次任务开始记录。

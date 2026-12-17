@@ -1,6 +1,7 @@
+import { runDirectory } from '../lib/run-ledger.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createModeState, registerModeTracking } from '../lib/mode-state.mjs'
@@ -246,4 +247,69 @@ test('installed host supports durable task exit and bounded candidate/review sta
   session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   await Promise.resolve()
   assert.equal(mode.isActive(session), false)
+})
+
+test('run ledger follows runtime boundaries, native children and scheduled workers without invoking tools or models', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-host-'))
+  const previous = process.env.PSTACK_RUNS_ROOT
+  process.env.PSTACK_RUNS_ROOT = root
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PSTACK_RUNS_ROOT
+    else process.env.PSTACK_RUNS_ROOT = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const f = await fixture(t)
+  const calls = []
+  const get = f.ctx.get
+  f.ctx.get = name => {
+    if (name === 'llm') return { call: () => calls.push('model') }
+    if (name === 'tools') return { ...get(name), execute: () => calls.push('tool') }
+    return get(name)
+  }
+  for (const tool of f.definitions.values()) tool.execute = () => calls.push(tool.name)
+  const cwd = f.parent.header.cwd
+  const read = async task => JSON.parse(await readFile(join(runDirectory(cwd, root), task + '.json')))
+  const answer = (session, inputTokens) => session.append('assistant/message', { turn: 1, step: 1,
+    usage: { inputTokens, outputTokens: 2 }, message: { source: { provider: 'demo', model: 'actual' }, content: ['PRIVATE'] } })
+  await f.preStep(f.enter())
+  const taskId = f.runtime.taskId(f.parent)
+  answer(f.parent, 10)
+  const child = f.session('native', 'root')
+  child.header.agentPreset = 'pstack-readonly'
+  answer(child, 999)
+  child.isOwnSeq = seq => seq > 0
+  f.emit('subagent/start', { id: child.id, parentSessionId: 'root', runId: 'first' })
+  answer(child, 20)
+  f.emit('subagent/end', { id: child.id, runId: 'first', stopReason: 'completed' })
+  const job = { id: 'task-1', coordinatorTaskId: taskId, batchId: 'batch-1', sessionId: 'worker', status: 'running', prompt: 'PRIVATE' }
+  f.runtime.recordWorkers([job])
+  const worker = f.session('worker')
+  answer(worker, 30)
+  const nested = f.session('nested', 'worker')
+  f.emit('subagent/start', { id: nested.id, parentSessionId: worker.id, runId: 'nested-run' })
+  answer(nested, 40)
+  nested.append('turn/end', { reason: { kind: 'completed' } })
+  worker.append('turn/end', { reason: { kind: 'completed' } })
+  f.runtime.recordWorkers([{ ...job, status: 'completed' }])
+  const closeout = await f.runtime.closeout(f.agent, 'read-only')
+  await f.end()
+  await f.preStep(f.enter())
+  const second = f.runtime.taskId(f.parent)
+  answer(f.parent, 4)
+  await f.end('aborted')
+  await f.runtime.flushRuns()
+  const run = await read(taskId)
+  assert.equal(run.complete, true)
+  assert.equal(run.tokens.total, 108)
+  assert.deepEqual(run.sessions.map(s => [s.role, s.parentSession]), [
+    ['root', null], ['subagent', 'root'], ['worker', 'root'], ['subagent', 'worker']])
+  assert.equal(run.sessions[3].batchId, 'batch-1')
+  assert.deepEqual(run.sessions[0].closeout, [closeout.verdict])
+  assert.equal(run.sessions[1].preset, 'pstack-readonly')
+  assert.equal(run.sessions[0].skills[0].name, 'pstack')
+  assert.doesNotMatch(JSON.stringify(run), /PRIVATE/)
+  assert.equal((await read(second)).tokens.total, 6)
+  assert.equal((await read(second)).sessions[0].status, 'aborted')
+  assert.deepEqual(calls, [])
+  assert.equal(f.messages.length, 0)
 })

@@ -68,6 +68,7 @@
     "verification"
   ],
   "scripts": {
+    "runs": "node scripts/pstack-runs.mjs",
     "build:registry": "node scripts/build-registry.mjs",
     "build:coverage": "node scripts/build-coverage.mjs",
     "build:avatar": "node scripts/build-avatar.mjs",
