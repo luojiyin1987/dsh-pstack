@@ -68,6 +68,8 @@ ds-harness-pstack@0.70.0
 
 输入 `/pill 工作区 单测 运行当前项目的单元测试`，即可在输入框上方创建快捷按钮。将“工作区”换成“全局”可跨项目使用。
 
+全局 pill 会显示在工作区 pill 的前方；同名、同命令或同 skill 的本地 pill 仍优先覆盖全局 pill。
+
 <details>
 <summary>用 JSON 配置命令、提示词和远程构建</summary>
 

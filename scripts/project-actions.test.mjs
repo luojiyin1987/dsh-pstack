@@ -995,7 +995,7 @@ test('upsertGlobalAction enforces the global action cap but allows replacement a
   }
 })
 
-test('listProjectActions merges global actions after local ones with a scope marker', async () => {
+test('listProjectActions merges global actions before local ones with a scope marker', async () => {
   const cwd = await workspace()
   const store = await globalStore()
   try {
@@ -1006,9 +1006,9 @@ test('listProjectActions merges global actions after local ones with a scope mar
       { id: 'g-shared', label: '共享', command: 'npm run shared' },
     ]))
     const listed = await listProjectActions(sessionCtx(cwd).ctx, 'session-1')
-    assert.deepEqual(listed.actions.map((action) => action.id), ['local', 'g-shared'])
-    assert.equal(listed.actions[0].scope, 'workspace')
-    assert.equal(listed.actions[1].scope, 'global')
+    assert.deepEqual(listed.actions.map((action) => action.id), ['g-shared', 'local'])
+    assert.equal(listed.actions[0].scope, 'global')
+    assert.equal(listed.actions[1].scope, 'workspace')
     assert.deepEqual(listed.issues, [])
   } finally {
     await store.restore()

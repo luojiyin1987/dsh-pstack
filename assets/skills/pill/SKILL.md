@@ -55,7 +55,7 @@ If such a workspace pill exists, compare it with the new candidate and keep the 
 
 Persist the chosen definition once with the `pstack_pill` tool, `scope: "global"`, using the same `label`/`kind`/`command`/`prompt`/`confirm` fields. Do not write to the workspace file for a global pill.
 
-Global pills appear in every workspace through the normal action list, unless a workspace pill (or a discovered workspace skill) with the **same id**, the **same label**, or the **same command/prompt/skill signature** overrides it locally. A local pill is never silently overwritten by a global one: the local definition always wins in its own workspace.
+Global pills appear before workspace pills in every workspace through the normal action list, unless a workspace pill (or a discovered workspace skill) with the **same id**, the **same label**, or the **same command/prompt/skill signature** overrides it locally. A local pill is never silently overwritten by a global one: the local definition always wins in its own workspace.
 
 ## Report
 

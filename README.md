@@ -111,7 +111,7 @@ Refresh after editing. Invalid entries are skipped. The row stays hidden when no
 
 **Shortcut scope.** `/pill [scope] <label> <intended effect>` defaults to the workspace (`workspace` or `工作区`). It prefers a local command that uses no model tokens and falls back to a prompt when no safe command fits. It updates the existing file or creates the root file if neither path exists.
 
-Choose `global` or `全局` to save to `$DSH_HOME/pstack/actions.json`, which defaults to `~/.dsh/pstack/actions.json`. A local action or discovered skill takes precedence over a global shortcut with the same ID, label, command or prompt.
+Choose `global` or `全局` to save to `$DSH_HOME/pstack/actions.json`, which defaults to `~/.dsh/pstack/actions.json`. Global shortcuts are shown before workspace actions. A local action or discovered skill takes precedence over a global shortcut with the same ID, label, command or prompt.
 
 </details>
 
