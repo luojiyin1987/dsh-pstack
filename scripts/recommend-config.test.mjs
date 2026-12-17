@@ -108,9 +108,12 @@ test('recommendation allows deliberate inheritance and rejects unfinished stream
 test('recommend endpoint composes the catalogue and returns a validated plan without saving', async () => {
   let handler
   const streams = []
+  // The endpoint checks executable availability without running the reviewer.
+  // Use a known executable so this fixture never depends on a Codex installation.
+  const config = { models: { 'bug-fix': 'vendor/code' }, cliPaths: { codex: process.execPath }, verificationCli: '' }
   const ctx = {
     effect() {},
-    fiber: { entry: { options: { config: { models: { 'bug-fix': 'vendor/code' }, verificationCli: '' } } } },
+    fiber: { entry: { options: { config } } },
     get: name => name === 'webServer' ? { register: spec => { handler = spec.handler } }
       : name === 'llm' ? {
         listProviders: () => [{ id: 'vendor' }, { id: 'other' }],
@@ -131,14 +134,17 @@ test('recommend endpoint composes the catalogue and returns a validated plan wit
       : name === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'vendor', model: 'code' }) }
         : undefined,
   }
-  registerConfigRoute(ctx, normalizeConfig({ models: { 'bug-fix': 'vendor/code' } }))
+  registerConfigRoute(ctx, normalizeConfig(config))
   let status, data
   await handler({ method: 'POST', url: '/api/dsh-pstack/recommend' },
     { writeHead: code => { status = code }, end: bytes => { data = JSON.parse(bytes) } })
-  assert.equal(status, 200)
+  assert.equal(status, 200, data.reason)
   assert.equal(data.ok, true)
   assert.deepEqual(data.recommendation, plan)
+  assert.equal(config.verificationCli, '')
   assert.equal(streams.length, 1)
-  assert.ok(streams[0].messages[0].content[0].text.includes('vendor/code'))
+  const prompt = streams[0].messages[0].content[0].text
+  assert.ok(prompt.includes('vendor/code'))
+  assert.ok(prompt.includes('cli:codex') && prompt.includes(process.execPath))
   assert.ok(!JSON.stringify(data).includes('missing credential'))
 })

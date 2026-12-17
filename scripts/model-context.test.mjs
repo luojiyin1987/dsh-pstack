@@ -30,6 +30,12 @@ test('active settings retain gates, effort overrides, limits and independent rev
   assert.doesNotMatch(text, /@max@low/)
 })
 
+test('developer run-ledger setting defaults on and preserves an explicit opt-out', () => {
+  assert.equal(normalizeConfig({}).runLedger, true)
+  assert.equal(normalizeConfig({ runLedger: false }).runLedger, false)
+  assert.equal(normalizeConfig({ runLedger: true }).runLedger, true)
+})
+
 test('preflight preserves route distinctions, errors and entry issues without expanding repeated candidates', () => {
   const route = { route: 'demo/model', effort: 'high', status: 'available', mechanism: 'native-explicit', spawnVerified: false }
   const denied = { ...route, effort: 'max', status: 'blocked', reason: 'unsupported effort' }

@@ -1,7 +1,7 @@
 import { runDirectory } from '../lib/run-ledger.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createModeState, registerModeTracking } from '../lib/mode-state.mjs'
@@ -312,4 +312,31 @@ test('run ledger follows runtime boundaries, native children and scheduled worke
   assert.equal((await read(second)).sessions[0].status, 'aborted')
   assert.deepEqual(calls, [])
   assert.equal(f.messages.length, 0)
+})
+
+test('the runLedger setting disables runtime recording while the default stays enabled', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ledger-setting-'))
+  const previous = process.env.PSTACK_RUNS_ROOT
+  process.env.PSTACK_RUNS_ROOT = root
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PSTACK_RUNS_ROOT
+    else process.env.PSTACK_RUNS_ROOT = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const off = await fixture(t, { runLedger: false })
+  await off.preStep(off.enter())
+  off.parent.append('assistant/message', { turn: 1, step: 1,
+    usage: { inputTokens: 5, outputTokens: 2 },
+    message: { source: { provider: 'demo', model: 'actual' }, content: [{ type: 'text', text: 'PRIVATE' }] } })
+  await off.runtime.flushRuns()
+  const disabledDir = runDirectory(off.parent.header.cwd, root)
+  assert.deepEqual(await readdir(disabledDir).catch(() => []), [])
+  const on = await fixture(t)
+  await on.preStep(on.enter())
+  on.parent.append('assistant/message', { turn: 1, step: 1,
+    usage: { inputTokens: 5, outputTokens: 2 },
+    message: { source: { provider: 'demo', model: 'actual' }, content: [{ type: 'text', text: 'PRIVATE' }] } })
+  await on.runtime.flushRuns()
+  const enabledDir = runDirectory(on.parent.header.cwd, root)
+  assert.equal((await readdir(enabledDir)).length, 1)
 })

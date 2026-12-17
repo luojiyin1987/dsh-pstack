@@ -2814,8 +2814,13 @@ test('Full revisions expire pending approvals, pause and cancellation are scoped
   const c = await f.start('also active')
   await assert.rejects(f.control(null, { action: 'stop-all' }), /User approval/)
   const result = await f.control(null, { action: 'stop-all' }, 'user')
-  assert.deepEqual(result.stopped, [b.goalId, c.goalId])
-  assert.ok((await f.view()).goals.every(g => g.status === 'cancelled'))
+  assert.deepEqual(result.paused, [b.goalId, c.goalId])
+  const { goals } = await f.view()
+  assert.equal(goals[0].status, 'cancelled')
+  assert.ok(goals.slice(1).every(g => g.tasks.every(t => t.paused && t.status === 'parked')))
+  await f.control(b.goalId, { action: 'resume', taskId: b.id })
+  assert.equal((await f.started((await f.view()).goals[1].tasks[0])).status, 'running')
+  assert.equal(f.states.get(c.sessionId).running, false)
 })
 
 test('Full routes incompatible declared interfaces to the coordinator and requires a new plan', async t => {
@@ -2974,10 +2979,57 @@ test('Full stop-all uses native confirmation and excludes later arrivals', async
   const original = await f.start('before')
   const stopping = f.tasks.full.centerControl('root', { action: 'stop-all' })
   const { questions: [item] } = await asked.promise
+  assert.match(item.id, /^pstack-approval-pause-all-/)
+  assert.equal(item.intent.approve, '确认全部暂停')
+  assert.equal(f.states.get(original.sessionId).running, true)
   const next = await f.start('after')
   reply.resolve({ answers: [{ id: item.id, selected: [item.intent.approve] }] })
-  assert.deepEqual((await stopping).stopped, [original.goalId])
+  assert.deepEqual((await stopping).paused, [original.goalId])
+  assert.equal((await f.view()).goals[0].tasks[0].paused, true)
   assert.equal(f.states.get(next.sessionId).running, true)
+})
+
+test('Full stop-all fences late prompt admission and keeps queued workers paused', { timeout: 6000 }, async t => {
+  const f = await fullFixture(t, { concurrency: 1 })
+  const controller = f.services.sessionController
+  const prompt = controller.prompt
+  const entered = deferred(), gate = deferred()
+  controller.prompt = async request => {
+    entered.resolve(request.sessionId)
+    await gate.promise
+    return prompt(request)
+  }
+  await f.dispatch('late prompt', { tasks: [taskArgs, taskArgs] })
+  const sessionId = await entered.promise
+  await f.control(null, { action: 'stop-all' }, 'user')
+  const [starting, queued] = (await f.view()).goals[0].tasks
+  assert.equal(starting.status, 'cancelling')
+  assert.equal(queued.paused, true)
+  gate.resolve()
+  await waitForFull(f, g => g.tasks.every(t => t.status === 'parked' && t.paused))
+  assert.equal(f.states.get(sessionId).running, false)
+  assert.equal(f.calls.filter(([name]) => name === 'create').length, 1)
+})
+
+test('Full stop-all retains the write lease until the edit drains and restores the saved plan', async t => {
+  const f = await fullFixture(t)
+  const a = await f.start('writer')
+  await f.plan(a, 'src')
+  const held = deferred(), gate = deferred()
+  const write = f.tasks.withWriteLease(f.agents.get(a.sessionId).session, f.cwd, { file_path: 'src/x.js' }, async () => {
+    held.resolve()
+    await gate.promise
+  })
+  await held.promise
+  await f.control(null, { action: 'stop-all' }, 'user')
+  assert.equal((await f.view()).goals[0].tasks[0].status, 'cancelling')
+  gate.resolve()
+  await write
+  await waitForFull(f, g => g.tasks[0].paused)
+  await f.control(a.goalId, { action: 'resume', taskId: a.id })
+  const resumed = await waitForFull(f, g => g.tasks[0].status === 'running' && g.tasks[0])
+  assert.equal(resumed.plan, 'edit')
+  assert.deepEqual(resumed.writeScopes, ['src'])
 })
 
 test('Full background workers reach acceptance without parent polling or a new user turn', { timeout: 10000 }, async t => {
@@ -3310,17 +3362,20 @@ test('unscoped legacy writers conflict symmetrically with granted Full writers a
   assert.equal(scopedConflict(fullWriter, scopedLegacy), false)
 })
 
-test('Full stop-all persists cancelled goals so a restart still reports them cancelled', async t => {
+test('Full stop-all keeps tasks paused across restart until explicitly resumed', async t => {
   const f = await fullFixture(t)
   const a = await f.start('before')
   const b = await f.start('second')
   const result = await f.control(null, { action: 'stop-all' }, 'user')
-  assert.deepEqual(result.stopped, [a.goalId, b.goalId])
+  assert.deepEqual(result.paused, [a.goalId, b.goalId])
   const restored = f.make()
   const goals = (await restored.full.center('root')).goals
   assert.equal(goals.length, 2)
-  assert.ok(goals.every(g => g.status === 'cancelled'))
-  assert.ok(goals.every(g => g.tasks.every(t => t.status === 'cancelled')))
+  assert.ok(goals.every(g => g.status !== 'cancelled'))
+  assert.ok(goals.every(g => g.tasks.every(t => t.status === 'parked' && t.paused)))
+  await restored.full.centerControl('root', { action: 'resume', goalId: a.goalId, taskId: a.id })
+  assert.equal((await f.started((await restored.full.center('root')).goals[0].tasks[0], restored)).status, 'running')
+  assert.equal(f.states.get(b.sessionId).running, false)
 })
 
 test('legacy writers serialize against a granted Full worker in another coordinator sharing cwd', async t => {

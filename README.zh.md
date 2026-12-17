@@ -11,7 +11,7 @@ DSH pstack 将 [Lauren Tan 的 pstack 工作方法](NOTICE)带到 DeepSeek Harne
 在 DeepSeek Harness 中打开 **插件 → 添加插件**，输入以下 npm 包名和版本号。
 
 ```text
-ds-harness-pstack@0.70.0
+ds-harness-pstack@0.70.2
 ```
 
 安装并启用插件，按宿主提示重启。在 **插件 → DSH pstack** 中配置模型，也可以选用 Codex 或 Cursor CLI 进行独立评审。命令行安装与更新方式见[安装指南](docs/GUIDE.zh.md#安装)。

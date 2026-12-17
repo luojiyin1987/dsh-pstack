@@ -1,16 +1,12 @@
 name: Publish
 
-# Tag-driven release. A tag is the only thing that can publish, so a push to main
-# runs CI and stops there.
 on:
   push:
+    # The one-time backfill must run the NEW workflow, not the npm-only
+    # workflow in the original 0.70.2 commit. Later releases use tags.
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      dry-run:
-        description: 'Pack and verify without uploading'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -21,44 +17,53 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify before publishing
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.deleted && (github.ref_type == 'tag' ||
+      github.event.head_commit.message == 'chore: backfill GitHub release v0.70.2'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      target: ${{ steps.metadata.outputs.target }}
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event_name == 'push' && github.ref_type == 'branch' && 'c9caf061a42959222a3dce4c9759ea9a83f0d44a' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
+      - id: metadata
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "target=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
-      # Generated resources must already be committed, or the tarball carries stale ones.
-      - name: Generated resources are committed
-        run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
+      - run: git diff --exit-code -- assets/registry.json assets/references/coverage.md client.js
       - run: npm run check
       - run: npm run test:decisions
-      # The tag must name the version being published, or npm rejects the upload.
-      - name: Tag matches package version
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          version="$(node -p "require('./package.json').version")"
-          if [ "$tag" != "$version" ]; then
-            echo "tag v$tag does not match package.json $version" >&2
-            exit 1
-          fi
+      - run: npm run check:pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-package
+          path: artifacts/ds-harness-pstack-${{ steps.metadata.outputs.version }}.tgz
+          if-no-files-found: error
+          overwrite: true
 
   publish:
-    name: Publish to npm
+    name: Publish verified tarball to npm
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry-run != true && inputs.dry-run != 'true'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Trusted Publishing: the token for this upload is minted from this workflow's
-    # OIDC identity, so no long-lived npm credential exists anywhere.
     permissions:
       contents: read
       id-token: write
@@ -66,28 +71,63 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      # npm must be new enough to exchange the OIDC token; Node 24 ships npm 11.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
           registry-url: https://registry.npmjs.org
-      - name: Require npm with trusted publishing support
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-package
+          path: artifacts
+      - run: node .github/release-package.mjs publish "${{ needs.verify.outputs.version }}"
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, publish]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.verify.result == 'success' &&
+      (needs.publish.result == 'success' || (github.ref_type == 'branch' && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TARGET: ${{ needs.verify.outputs.target }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-package
+          path: artifacts
+      - name: Check npm integrity and prepare Release notes
+        run: node .github/release-package.mjs attach "$VERSION"
+      - name: Publish release with verified npm archive
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm_version="$(npm --version)"
-          node -e "
-            const [major, minor] = process.argv[1].split('.').map(Number)
-            if (major < 11 || (major === 11 && minor < 5)) {
-              console.error('npm ' + process.argv[1] + ' is too old for trusted publishing; need >=11.5.1')
-              process.exit(1)
-            }
-          " "$npm_version"
-          echo "npm $npm_version"
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      # Authentication comes from the OIDC exchange, so no static credential is stored here.
-      - name: Publish with provenance
-        run: npm publish --provenance --access public
-      - name: Confirm the registry serves this version
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          npm view "ds-harness-pstack@$version" version
+          tag="v$VERSION"
+          title="DSH pstack $tag"
+          asset="artifacts/ds-harness-pstack-$VERSION.tgz"
+          flags=(--verify-tag)
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            test "$tag" = v0.70.2
+            title="$title — Parallel AI Engineering for DeepSeek Harness"
+            flags=(--target "$TARGET")
+          fi
+          if existing=$(gh release view "$tag" --json isDraft,targetCommitish); then
+            if [[ $(jq -r .isDraft <<< "$existing") == false ]]; then
+              echo "$tag already published"
+              exit 0
+            fi
+            test "$(jq -r .targetCommitish <<< "$existing")" = "$TARGET"
+            gh release upload "$tag" "$asset" --clobber
+            gh release edit "$tag" --draft=false --title "$title" --notes-file artifacts/notes.md
+          else
+            gh release create "$tag" "$asset" "${flags[@]}" --title "$title" --notes-file artifacts/notes.md
+          fi

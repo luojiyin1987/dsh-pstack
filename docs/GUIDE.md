@@ -13,7 +13,7 @@ Read in order: [install](#install) → [enter and exit](#entry-consent-and-exit)
 Open **Plugins → Add plugin** in Harness and enter the npm package name and version.
 
 ```text
-ds-harness-pstack@0.70.0
+ds-harness-pstack@0.70.2
 ```
 
 Confirm installation, enable the plugin and restart if prompted. Configure models and workflow options on the **Plugins → DSH pstack** detail page. Installation does not configure model credentials.
@@ -25,7 +25,7 @@ The official npm package is [ds-harness-pstack](https://www.npmjs.com/package/ds
 Open Desktop once to initialize its profile, then fully quit the app. Use the `dsh` launcher supplied by that Desktop installation to add the npm package to the Desktop profile.
 
 ```sh
-dsh plugin --profile desktop add -w ds-harness-pstack@0.70.0
+dsh plugin --profile desktop add -w ds-harness-pstack@0.70.2
 ```
 
 For a standalone Web Host, use its own `dsh`, `DSH_HOME` and profile, replacing `desktop` with the actual name (usually `web`). A separate global CLI cannot manage Desktop's reserved `desktop` profile in place of its launcher.
@@ -104,7 +104,7 @@ Use `pstack_subagent` for read-only research and review. Its isolated preset ref
 
 With pstack off, the host handles ordinary conversations. With `/pstack` active, Standard uses the configured workflow. Enable **Multi-session task mode** in the conversation status menu for Full. Existing explicit limits of 1–8 sessions are preserved. New configurations use `taskConcurrency=0` for unlimited admission subject to host capacity. The per-stage `discussionAgents` setting is independent.
 
-Full dispatches one versioned goal per intake with `pstack_task_create`. It can include several tasks. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel one task or goal, or request a stop for all active goals in the task center and confirm on the native DSH card. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
+Full dispatches one versioned goal per intake with `pstack_task_create`. It can include several tasks. The saved receipt ends the turn so the parent can take the next request. Watch the task center for the outcome. A normal intake stop leaves existing goals running. Cancel an individual task or goal in the task center. **StopAll** stays to the right of Send while this parent session has unfinished background tasks, even if all of them are queued, paused or awaiting approval. StopAll opens a DSH warning dialog. Cancel or close it to leave work running. The red confirmation button pauses all unfinished tasks in the listed scope. Resume tasks individually in the task center. The button disappears when no unfinished tasks remain. A pause interrupts the current worker and resumes it from its saved plan. It cannot undo previous edits. Existing 32-attempt batches remain accessible through `pstack_task_batch`.
 
 Development and repair workers begin in Lite. Only the user can approve Standard via DSH’s native approval card. DSH presents ordinary questions in its question interface with options to answer or delegate one question or future questions on the goal. The native card takes the place of the composer until answered. Other workers continue. If delivery fails or the card is dismissed without an answer, the task remains pending and the task center can reopen the request. Technical conflicts go to the parent. Use the task center for approval history, retries, amendments, progress and test evidence. All workers are barred from creating sessions. Standard must open a `pstack_collaboration` stage before delegating one level under its configured participant limit. Subagents cannot delegate.
 

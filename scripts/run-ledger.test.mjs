@@ -111,9 +111,12 @@ test('failed writes recover, retention is bounded and disabling recording leaves
     start(key)
     await ledger.flush()
   }
-  const off = f.open({ enabled: false })
+  const off = f.open({ runLedger: false })
   off.start('disabled')
   await off.ledger.flush()
+  const envOff = f.open({ enabled: false })
+  envOff.start('disabled-by-env')
+  await envOff.ledger.flush()
   assert.equal((await readdir(f.dir)).length, 2)
   assert.deepEqual((await readdir(f.dir)).sort(), ['second.json', 'third.json'])
 })

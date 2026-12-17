@@ -70,7 +70,15 @@ Review-evidence test repositories disable inherited system/global Git configurat
 
 CI does not publish to npm and needs no npm token. Native-host integration tests remain explicitly skipped without `DSH_HOST_MODULE_ROOT`; use the separate [native test procedure](COMPATIBILITY.md#native-test-command) for that evidence. A passing CI run does not establish desktop or mobile acceptance.
 
-For a registry release, update the pinned `ds-harness-pstack@<version>` examples in both READMEs and both user guides alongside the package metadata. The separate Publish workflow (`.github/workflows/publish.yml`) runs on a pushed `v<version>` tag. It checks that the tag matches the package version, publishes to npm with provenance and verifies that the registry serves that version. A push to `main` alone runs CI without publishing.
+### Release Pill
+
+Commit reviewed changes to local `main` first. The workspace **发版** button runs `node scripts/release.mjs` after confirmation. It requires a clean checkout with full history and push access to `origin`. Preview with `node scripts/release.mjs --dry-run`. A successful push means the request was submitted. Check the [Publish workflow](https://github.com/zzalancelot/dsh-pstack/actions/workflows/publish.yml) for the final outcome.
+
+1. The first click creates `CHANGELOG.md` from `.github/first-release.md` and pushes the dedicated backfill commit to main. Actions tests the original `c9caf06` revision, checks the published archive against its pinned SHA-512, and creates the GitHub Release and tag at that revision. Do not push `v0.70.2` directly. That revision has the old npm-only workflow.
+2. With a new commit and a completed prior Release, subsequent clicks increment the patch version, update both manifests, the lockfile and the four install guides, prepend commit summaries, then push main and the new tag atomically. Configure npm trusted publishing for `zzalancelot/dsh-pstack`, workflow `publish.yml`, before the first new npm version. GitHub Actions needs permission to write repository contents for Releases.
+3. Actions tests and installs the packed archive, publishes those bytes with provenance, checks npm integrity and attaches the archive to the GitHub Release. A manual workflow run only verifies the build. Ordinary main pushes never publish.
+
+After a failed atomic push, resolve connectivity and retry the Pill before adding commits. For a failed workflow, rerun the failed jobs from Actions. Publishing skips an existing version only if the bytes match. Never move a public tag or overwrite a published package.
 
 Command semantics follow the [npm pack documentation](https://docs.npmjs.com/cli/v11/commands/npm-pack/) and [GitHub's Node.js CI guide](https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs).
 
@@ -204,6 +212,8 @@ Run `node --test scripts/todo-lifecycle.test.mjs` for lifecycle, closeout, exit,
 ## Run ledger
 
 Each coordinator task started by the session runtime gets one v1 JSON file under `$DSH_HOME/pstack/runs/<sha256(canonical workspace)>/<taskId>.json` (default home `~/.dsh`). Set `PSTACK_RUNS_ROOT` to replace the runs directory for both plugin and CLI, `PSTACK_RUNS_KEEP` to change the 30 most recently updated files per workspace, or `PSTACK_RUNS=0` to disable recording. Node tests require an explicit temporary root to record.
+
+The plugin settings expose this as a developer option (`runLedger`, default on). Turning it off stops new ledger writes; `PSTACK_RUNS=0` remains an environment-level override.
 
 From this checkout use `npm run runs -- list`, `show ID`, `diff OLD NEW` or `export ID` with the same prefix. For other workspaces run `node /path/to/dsh-pstack/scripts/pstack-runs.mjs list` from the workspace root. Only export writes a copy to `.pstack/runs/ID.json`. Review session and model identifiers before sharing.
 

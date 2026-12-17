@@ -13,7 +13,7 @@ DSH pstack 是 DeepSeek Harness 的任务流程与多模型协作插件。它将
 在 Harness 的 **插件 → 添加插件** 中输入以下 npm 包名和版本号。
 
 ```text
-ds-harness-pstack@0.70.0
+ds-harness-pstack@0.70.2
 ```
 
 确认安装并启用，按宿主提示重启。在 **插件 → DSH pstack** 详情页配置模型与工作流程。安装不会配置模型凭据。
@@ -25,7 +25,7 @@ ds-harness-pstack@0.70.0
 首次使用时先打开一次 Desktop 完成初始化，然后完全退出应用。使用该 Desktop 自带的 `dsh` 启动器，将 npm 包安装到桌面端的配置中。
 
 ```sh
-dsh plugin --profile desktop add -w ds-harness-pstack@0.70.0
+dsh plugin --profile desktop add -w ds-harness-pstack@0.70.2
 ```
 
 独立 Web Host 使用它自己的 `dsh`、`DSH_HOME` 和 profile，将 `desktop` 改为实际使用的名称（通常为 `web`）。普通全局 CLI 不能代替 Desktop 启动器管理其保留的 `desktop` profile。
@@ -108,7 +108,7 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 关闭 pstack 时沿用宿主工作流。进入 `/pstack` 后默认使用 Standard。在输入框旁的状态菜单中开启「多会话任务模式」进入 Full。新配置下并行工作会话数默认不限（`taskConcurrency=0`），实际受宿主容量约束。已设定的 1–8 个并发上限继续有效。Standard 每阶段人数仍由 `discussionAgents` 控制。
 
-Full 父会话通过一次 `pstack_task_create` 提交一个有版本的需求，可含多个子任务。保存回执后结束接单回合，立即可接收下一条需求。在任务与审批中心查看进度和验收结果。结束接单回合不会停止已派发的需求。可以单独取消任务、取消整个需求，或在任务中心发起全部停止，再通过 DSH 原生审批卡片确认。暂停会中断当前执行，恢复时按已保存的方案继续，已写入的改动保留。旧版每批最多 32 次尝试的历史记录仍可通过 `pstack_task_batch` 查询。
+Full 父会话通过一次 `pstack_task_create` 提交一个有版本的需求，可含多个子任务。保存回执后结束接单回合，立即可接收下一条需求。在任务与审批中心查看进度和验收结果。结束接单回合不会停止已派发的需求。在任务中心可取消单项任务或整个需求。只要当前父会话还有未结束的后台任务，发送按钮右侧就会显示 **StopAll**。即使所有任务都在排队、暂停或等待审批，按钮也会保留。点击后会弹出 DSH 原生警告框。点击红色的「确认全部暂停」，即可暂停当前父会话下的全部未完成任务，之后可在任务与审批中心逐项恢复。取消或关闭弹窗不影响任务。没有后台任务或任务全部结束时，按钮隐藏。暂停会中断当前执行，恢复时按已保存的方案继续，已写入的改动保留。旧版每批最多 32 次尝试的历史记录仍可通过 `pstack_task_batch` 查询。
 
 开发和修复会话默认 Lite。只有用户可以在 DSH 原生审批卡片中批准开启 Standard。普通问题通过 DSH 原生提问界面交给用户，可直接答复，也可将单个问题或该需求后续问题委托给父会话。审批期间卡片占用当前输入框，其他任务继续执行。未收到明确答复时保留待审批状态。若卡片关闭或请求未送达，可在任务中心重新打开。技术冲突由父会话协调。审批中心支持查看历史、修改需求、重试和查看测试证据。工作会话禁止继续创建独立会话。Standard 必须先开启 `pstack_collaboration` 阶段，按原有协作人数配置委派一层，子 Agent 不得继续委派。
 
@@ -171,6 +171,8 @@ Full 父会话通过一次 `pstack_task_create` 提交一个有版本的需求�
 ### 按任务比较用量
 
 每次协调会话开始 pstack 任务时，插件按任务 ID 记录一次运行，汇总原生子代理、工作会话、批次、重试、模型用量、工具结果和验证结论。默认位置为 `$DSH_HOME/pstack/runs/<工作区路径哈希>/`（默认主目录 `~/.dsh`），每个工作区保留最近更新的 30 条。用 `PSTACK_RUNS_KEEP` 调整数量，`PSTACK_RUNS=0` 停用，或给插件和命令行设置同一个 `PSTACK_RUNS_ROOT` 指定存储目录。
+
+插件设置中的“开发者功能 → 启用运行账本”开关对应 `runLedger`，默认开启；关闭后停止写入新记录，`PSTACK_RUNS=0` 仍可在环境层覆盖。
 
 在插件仓库运行 `npm run runs -- list`，将 `list` 换成 `show ID` 查看明细、`diff OLD NEW` 比较两次运行、`export ID` 显式导出到 `.pstack/runs/ID.json`。在其他项目根目录使用 `node /插件路径/scripts/pstack-runs.mjs list`。记录不含提示词、命令正文、工具参数和输出。对外分享前请检查会话和模型标识。
 

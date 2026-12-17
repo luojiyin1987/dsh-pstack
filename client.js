@@ -22,6 +22,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    const { Modal, Button } = require('@deepseek-ai/dsh-client-ui-primitives/client')
     const ReactDOM = (() => {
       try { return require('react-dom') } catch { return null }
     })()
@@ -253,6 +254,18 @@ window.__ModuleLoader__.load({
       .pstack-model-name:hover .pstack-model-name-scroll { animation-play-state: paused; }
       @media (prefers-reduced-motion: reduce) { .pstack-model-name-scroll { animation: none; } }
       .pstack-mode-trigger { background: transparent; color: inherit; }
+      /* DSH groups the right slot with the model picker before Send. Let
+         their children participate in the same flex row as Send. */
+      div:not([hidden]):has(.pstack-stop-all):has(~ button[aria-busy]) { display: contents; }
+      .pstack-stop-all {
+        display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; order: 1;
+        height: 28px; padding: 0 9px; border-radius: 14px; white-space: nowrap;
+        border: 1px solid #e2606040; background: #e2606014; cursor: pointer;
+        color: var(--dsw-alias-state-danger-primary, #df5e5e); font: 600 12px/1 system-ui;
+      }
+      .pstack-stop-all:enabled:hover { background: #e2606029; border-color: #e2606080; }
+      .pstack-stop-all:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+      .pstack-stop-all:disabled { color: inherit; background: transparent; border-color: #8885; opacity: .55; cursor: default; }
       .pstack-mode-chevron { flex: 0 0 auto; color: var(--dsw-alias-label-caption, currentColor); transition: transform 120ms ease; }
       .pstack-mode-chevron-open { transform: rotate(180deg); }
       @media (prefers-reduced-motion: reduce) { .pstack-mode-chevron { transition: none; } }
@@ -296,6 +309,7 @@ window.__ModuleLoader__.load({
     const SETTINGS_DRAFT_KEY = 'dsh-pstack:settings-draft:v1'
     const settingsDraft = config => ({
       autoAuthorizeModels: config?.autoAuthorizeModels !== false,
+      runLedger: config?.runLedger !== false,
       verificationTimeoutSeconds: config?.verificationTimeoutSeconds ?? 600,
       models: { ...(config?.models ?? {}) }, pools: { ...(config?.pools ?? {}) },
       efforts: { ...(config?.efforts ?? {}) }, cliPaths: { ...(config?.cliPaths ?? {}) },
@@ -307,7 +321,7 @@ window.__ModuleLoader__.load({
     function SettingsCard(props) {
       const view = props?.view === 'summary' ? 'summary' : 'page'
       const [state, setState] = React.useState({ status: 'loading' })
-      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0 })
+      const [draft, setDraft] = React.useState({ models: {}, pools: {}, efforts: {}, cliPaths: {}, verificationCli: '', extraClis: '', collaboration: 'gated', humanConfirmation: false, discussionAgents: 3, taskConcurrency: 0, runLedger: true })
       const [effortCache, setEffortCache] = React.useState({})
       const [save, setSave] = React.useState('idle')
       const [adding, setAdding] = React.useState({ id: '', path: '' })
@@ -884,6 +898,14 @@ window.__ModuleLoader__.load({
           }, '添加'),
         ),
         )),
+        h('div', { style: S.divider }),
+        h('div', { style: S.sectionTitle }, '开发者功能'),
+        h('label', { style: { gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+          title: '将每次 /pstack 运行的会话树、模型路由、工具结果和 token 使用保存到本地运行账本；不保存原始提示词、工具参数或输出。' },
+          h('input', { type: 'checkbox', 'aria-label': '运行账本', checked: draft.runLedger !== false,
+            onChange: event => setDraft({ ...draft, runLedger: event.target.checked }) }),
+          '启用运行账本',
+          h('span', { style: S.muted }, '仅本地保存，记录运行数据用于分析')),
         h('div', { style: S.actions },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginRight: 'auto' } },
           h('button', { type: 'button', style: S.ghost, disabled: health.checking, onClick: checkHealth,
@@ -1037,6 +1059,51 @@ window.__ModuleLoader__.load({
       blocked: '已阻塞', verified: '验收通过', cancelled: '已取消', design: '方案设计', implementation: '已授权开发',
       resources: '资源排队', parked: '已挂起', completed: '已结束', queued: '排队中', starting: '启动中', failed: '失败', reported: '已报告' }
 
+    async function postGoalAction(session, action, fields) {
+      const res = await fetch(BASE + '/goals', { method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-pstack-action': 'task-center' },
+        body: JSON.stringify({ session, action, ...fields }) })
+      if (!res.ok) throw new Error((await res.json()).reason || '操作失败')
+    }
+
+    // The two input slots mount independently. Reuse the mode poll and keep
+    // the pending guard while the DSH approval card replaces the composer.
+    const stopStates = new Map(), stopListeners = new Set()
+    function updateStop(session, patch) {
+      const state = { ...stopStates.get(session), ...patch }
+      if (state.visible || state.pending) stopStates.set(session, state)
+      else stopStates.delete(session)
+      for (const listener of stopListeners) listener(session)
+    }
+    function StopAll({ sessionId }) {
+      const [, refresh] = React.useState(0)
+      React.useEffect(() => {
+        const listener = id => { if (id === sessionId) refresh(n => n + 1) }
+        stopListeners.add(listener)
+        listener(sessionId)
+        return () => stopListeners.delete(listener)
+      }, [sessionId])
+      const state = stopStates.get(sessionId)
+      if (!state?.visible) return null
+      async function stop() {
+        const current = stopStates.get(sessionId)
+        if (!current?.visible || current.pending) return
+        updateStop(sessionId, { pending: true, error: '' })
+        try {
+          await postGoalAction(sessionId, 'stop-all')
+          updateStop(sessionId, { pending: false })
+        } catch (err) {
+          updateStop(sessionId, { pending: false, error: err.message })
+        }
+      }
+      const hint = state.pending ? '等待 DSH 确认' : '暂停当前会话的全部后台任务'
+      return h('button', { type: 'button', className: 'pstack-stop-all', 'data-pstack-stop-all': '',
+        title: state.error || hint, 'aria-label': 'StopAll · ' + hint, 'aria-busy': !!state.pending,
+        disabled: !!state.pending, onClick: stop },
+        h('span', { 'aria-hidden': true, style: { width: 9, height: 9, borderRadius: 2, background: 'currentColor' } }),
+        state.error ? h('span', { role: 'alert' }, 'StopAll 失败') : 'StopAll')
+    }
+
     function TaskCenter({ session }) {
       const [goals, setGoals] = React.useState([])
       const [pollError, setPollError] = React.useState('')
@@ -1069,10 +1136,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setActionError('')
         try {
-          const res = await fetch(BASE + '/goals', { method: 'POST', credentials: 'same-origin',
-            headers: { 'content-type': 'application/json', 'x-pstack-action': 'task-center' },
-            body: JSON.stringify({ session, goalId: goal.id, revision: goal.revision, action, ...fields }) })
-          if (!res.ok) throw new Error((await res.json()).reason)
+          await postGoalAction(session, action, { goalId: goal.id, revision: goal.revision, ...fields })
           refresh(v => v + 1)
         } catch (err) { setActionError(err.message) } finally { setBusy(false) }
       }
@@ -1093,7 +1157,7 @@ window.__ModuleLoader__.load({
         const live = !['failed','completed','cancelled'].includes(t.status)
         return h('details', { key: t.id, style: { marginTop: 6 } },
           h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
-            (t.paused ? '暂停' : goalLabels[t.status] || goalLabels[t.phase] || t.status)),
+            (t.paused ? '已暂停' : goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
           t.role === 'acceptance' && h('div', null, '独立验收'),
           h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
@@ -1109,8 +1173,6 @@ window.__ModuleLoader__.load({
       }
       return h('section', { 'aria-label': '任务中心', style: { padding: 8, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.55 } },
         h('strong', null, '任务与审批中心 · ' + goals.length),
-        goals.some(g => g.tasks.some(t => !['failed','completed','cancelled'].includes(t.status))) &&
-          button('停止全部后台需求', () => act({}, 'stop-all', {})),
         h('div', null, ...Object.entries({ all: '全部', approval: '审批', blocked: '阻塞', verified: '验收通过' }).map(([key, label]) =>
           button(label, () => setFilter(key), key === filter))),
         (pollError || actionError) && h('div', { role: 'alert', style: { color: '#da7755' } }, pollError || actionError),
@@ -1130,11 +1192,38 @@ window.__ModuleLoader__.load({
                 !['verified','cancelled'].includes(g.status) && button('取消整个需求', () => act(g, 'cancel-goal', {})))))))
     }
 
+    function PauseAllDialog({ item, canAnswer, answer }) {
+      const [submitting, setSubmitting] = React.useState(false)
+      const [error, setError] = React.useState('')
+      async function choose(label) {
+        if (submitting || !canAnswer()) return
+        setSubmitting(true)
+        setError('')
+        try { await answer(label) }
+        catch { setError('未能提交选择，请检查连接后重试。') }
+        finally { setSubmitting(false) }
+      }
+      const cancel = () => choose(item.intent.reject)
+      return h(Modal, {
+        open: true, tone: 'warning', title: item.question, description: item.detail,
+        closeLabel: '关闭', onClose: cancel,
+        children: error ? h('div', { role: 'alert' }, error) : undefined,
+        footer: h(React.Fragment, null,
+          h(Button, { variant: 'outline', autoFocus: true, disabled: submitting, onClick: cancel }, item.intent.reject),
+          h(Button, { variant: 'primary', disabled: submitting, style: { backgroundColor: '#c53030', color: '#fff' },
+            onClick: () => choose(item.intent.approve) }, item.intent.approve)),
+      })
+    }
+
     function PstackApproval({ matched: { pending, item }, renderFactorySlot }) {
       const answer = label => pending.answer({ answers: [{ id: item.id, selected: [label] }] })
+      const canAnswer = () => pending.snapshot().channel !== 'none' && !pending.snapshot().closed
+      if (item.id.startsWith('pstack-approval-pause-all-')) {
+        return h(PauseAllDialog, { key: pending.key, item, canAnswer, answer })
+      }
       return renderFactorySlot('conversation.approval.card', {
         requestKey: pending.key, title: item.question, description: item.detail, allowLabel: item.intent.approve,
-        canAnswer: () => pending.snapshot().channel !== 'none' && !pending.snapshot().closed,
+        canAnswer,
         onAllow: () => answer(item.intent.approve), onReject: () => answer(item.intent.reject),
       })
     }
@@ -1153,6 +1242,13 @@ window.__ModuleLoader__.load({
         : newest === 'on'
           ? true
           : gate === 'always'
+      const showStop = active && taskMode && !taskWorker && goalStatus?.canStop === true
+      React.useEffect(() => {
+        if (!props.sessionId || !showStop) return
+        const id = props.sessionId
+        updateStop(id, { visible: true })
+        return () => updateStop(id, { visible: false })
+      }, [props.sessionId, showStop])
       const working = busy || (!goalStatus && (execution?.participants?.length ?? 0) > 0)
       const showModels = working && !!(execution?.coordinator || execution?.participants?.length)
       const [modeNode, setModeNode] = React.useState(null)
@@ -2366,7 +2462,7 @@ window.__ModuleLoader__.load({
           { name: 'plugins.bundle.config', key: bundle, inject: () => ({}) },
           SettingsCard)
       }
-      // Route only our own typed permission requests to DSH's shared card.
+      // Route only our own typed permission requests to DSH's approval UI.
       seat('conversation.composer', {
         name: 'conversation.composer', priority: -1,
         select: ({ pendingInteraction: pending }) => {
@@ -2380,6 +2476,9 @@ window.__ModuleLoader__.load({
       seat('conversation.input.left',
         { name: 'conversation.input.left', id: 'dsh-pstack-mode-mark', order: 0 },
         ModeMark)
+      seat('conversation.input.right',
+        { name: 'conversation.input.right', id: 'dsh-pstack-stop-all', order: 1000 },
+        StopAll)
       seat('conversation.input.dock',
         { name: 'conversation.input.dock', id: 'todo', order: 0, priority: -1 },
         TodoPlanDock)
