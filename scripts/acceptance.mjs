@@ -85,6 +85,8 @@ try {
   }
   const click = text => evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()===${JSON.stringify(text)});if(!b)throw new Error('Button missing');b.click();return true})()`)
   const field = 'document.querySelector("select[aria-label=每阶段人数上限]")'
+  const concurrency = 'document.querySelector("select[aria-label=并行工作会话上限]")'
+  const saved = () => until(() => evaluate(`[...document.querySelectorAll('.pstack-settings div')].some(e => !e.children.length && e.textContent.trim() === '已保存')`))
   const setCount = value => evaluate(`(()=>{const s=${field};s.value=${JSON.stringify(String(value))};s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
   await page.call('Page.navigate', { url })
   await until(() => evaluate(`!!document.querySelector('button[aria-label="插件"]')`))
@@ -111,13 +113,15 @@ try {
   for (const key of ['optOutUntouched', 'persistedRevisionChanged', 'repeatedWriteSkipped']) assert.equal(auth[key], true, JSON.stringify(auth))
   report.authorization = auth
   record('Default model authorization writes through real SettingsForms and ConfigEditor, preserves existing routes/default and updates live native permissions')
+  assert.equal(await evaluate(`${concurrency}.value`), '0')
   await setCount(2)
   await until(() => evaluate(`!!localStorage.getItem('dsh-pstack:settings-draft:v1')`))
   await click('保存设置')
-  await until(() => evaluate(`document.body.innerText.includes('已保存')`))
+  await saved()
   assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.discussionAgents)()`), 2)
   assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.verificationTimeoutSeconds)()`), 900)
-  record('Dirty settings save through the real ConfigEditor')
+  assert.equal(await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config.taskConcurrency)()`), 0)
+  record('Independent participant and unlimited session settings save through the real ConfigEditor')
   await setCount(3)
   const other = await evaluate(`(async()=>{const current=await fetch('/api/dsh-pstack/config').then(r=>r.json());return (await fetch('/api/dsh-pstack/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:current.revision,discussionAgents:4})})).status})()`)
   assert.equal(other, 200)
@@ -163,7 +167,7 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('button[aria-label="移除 codex"]').length`), 1)
   await evaluate(`(()=>{const s=document.querySelector('select[aria-label="评审 CLI"]');s.value='codex';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)
   await click('保存设置')
-  await until(() => evaluate(`document.body.innerText.includes('已保存')`))
+  await saved()
   const reviewerConfig = await evaluate(`(async()=> (await fetch('/api/dsh-pstack/config').then(r=>r.json())).config)()`)
   assert.equal(reviewerConfig.verificationCli, 'codex')
   assert.equal(reviewerConfig.cliPaths.codex, reviewerPath)
@@ -178,7 +182,7 @@ try {
   assert.equal(noExecutable.available, false)
   await setCount(5)
   await click('保存设置')
-  await until(() => evaluate(`document.body.innerText.includes('已保存')`))
+  await saved()
   const selectedOnly = await evaluate(`(async()=>{const current=await fetch('/api/dsh-pstack/config').then(r=>r.json());const r=await fetch('/api/dsh-pstack/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:current.revision,verificationCli:'codex'})});return {status:r.status,body:await r.json()}})()`)
   assert.equal(selectedOnly.status, 200, JSON.stringify(selectedOnly))
   await writeFile(reviewerPath, '#!/bin/sh\n[ "$1" = "--version" ] && [ "$#" = "1" ]\n'); await chmod(reviewerPath, 0o755)
@@ -216,11 +220,43 @@ try {
   report.todos = { created, ended, completed }
   await writeFile(join(output, 'todo-completed.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   record('Native todo_write 1 active + 7 pending ends as 8 retained unfinished plans, accurate idle UI, then manual completion yields zero active/pending')
+  const trigger = 'document.querySelector("[data-pstack-mode-trigger]")'
+  const toggle = 'document.querySelector("[data-pstack-mode-menu] [role=switch]")'
+  const center = 'document.querySelector("[aria-label=任务中心]")'
+  await until(() => evaluate(`!!${trigger}`))
+  await evaluate(`${trigger}.click()`)
+  await until(() => evaluate(`${toggle}?.disabled === false`))
+  assert.equal(await evaluate(`${toggle}.getAttribute("aria-checked")`), 'false')
+  await evaluate(`${toggle}.click()`)
+  await until(() => evaluate(`${center}?.innerText.includes("任务与审批中心")`))
+  assert.equal(await evaluate(`${center}.closest('[role=dialog]').getBoundingClientRect().width`), 430)
+  const goals = await evaluate(`(async()=>{const r=await fetch('/api/dsh-pstack/goals?session=${created.id}'); return r.json()})()`)
+  assert.deepEqual(goals, { goals: [] })
+  await writeFile(join(output, 'full-center.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await evaluate(`${toggle}.click()`)
+  await until(() => evaluate(`!${center} && ${toggle}?.getAttribute("aria-checked") === 'false'`))
+  record('The native composer opens the Full task center, reads the authenticated goal store and returns to Standard')
+  const restored = await todoAction('restore-full')
+  await page.call('Page.reload')
+  const sidebar = `[...document.querySelectorAll('*')].find(e => !e.children.length && e.textContent === 'PSTACK Full acceptance')`
+  await until(() => evaluate(`!!(${sidebar})`))
+  await evaluate(`(${sidebar}).click()`)
+  await until(() => evaluate(`${trigger}?.textContent.includes('待审批 1')`))
+  await evaluate(`${trigger}.click()`)
+  await until(() => evaluate(`${center}?.innerText.includes('申请开启 /pstack')`))
+  await writeFile(join(output, 'full-approval.png'), Buffer.from((await page.call('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await click('允许开启 /pstack')
+  await until(() => evaluate(`${center}?.innerText.includes('standard') && !${center}.innerText.includes('允许开启 /pstack')`))
+  const restoredGoal = await evaluate(`(async()=> (await fetch('/api/dsh-pstack/goals?session=${restored.id}').then(r=>r.json())).goals[0])()`)
+  assert.equal(restoredGoal.approvals[0].actor, 'user')
+  assert.equal(restoredGoal.tasks[0].mode, 'standard')
+  assert.equal(restoredGoal.tasks[0].paused, true)
+  record('A restored Lite upgrade is approved through the real task center without starting paused work')
   const native = await run(executable, ['--test', 'scripts/delegation.test.mjs', 'scripts/task-scope.test.mjs', 'scripts/todo-lifecycle.test.mjs'], { cwd: root, env, timeout: 30000 })
   await writeFile(join(output, 'native-pipeline.log'), native.stdout + native.stderr)
   record('Installed native pipeline verifies binding, quota, human confirmation and task exit with deterministic children')
   report.status = 'PASS'
-} catch (error) { report.status = 'FAIL'; report.error = error.message; process.exitCode = 1; console.error(error.message) }
+} catch (error) { report.status = 'FAIL'; report.error = error.message; process.exitCode = 1; console.error(error.stack) }
 finally {
   if (browser && contextId) await browser.call('Target.disposeBrowserContext', { browserContextId: contextId }).catch(() => {})
   page?.close(); browser?.close()

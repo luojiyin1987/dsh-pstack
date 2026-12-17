@@ -1098,6 +1098,7 @@ window.__ModuleLoader__.load({
           h('summary', { style: { cursor: 'pointer' } }, t.id + ' · ' + t.title + ' · ' + t.mode + ' · ' +
             (t.paused ? '暂停' : goalLabels[t.status] || goalLabels[t.phase] || t.status)),
           h('div', { style: S.muted }, t.plan, ' ', t.progress || '', ' ', t.error || ''),
+          t.role === 'acceptance' && h('div', null, '独立验收'),
           h('div', null, '写入范围 ', t.writeScopes.join(', ') || '无', t.blockers?.length ? ' 等待 ' + t.blockers.join(', ') : ''),
           h('div', null, '测试 ', (t.checks || []).map(c => c.suite + (c.passed ? ' ✓' : ' ×')).join(' · '),
             ' · ', t.tokens ?? '?', ' tokens'),
@@ -1308,10 +1309,11 @@ window.__ModuleLoader__.load({
           border: '1px solid var(--dsw-alias-border-l1, #444)', boxShadow: '0 8px 32px rgba(0,0,0,.35)' },
       }, h('img', { src: AVATAR_ORIGINAL, alt: 'pstack 原图动画预览',
         style: { width: '100%', height: '100%', objectFit: 'contain', borderRadius: 0, display: 'block' } })) : null
+      const menuWidth = menuOpen ? Math.min(taskMode ? 430 : 260, Math.max(0, menu.viewportWidth - 16)) : 0
       const popup = menuOpen ? h('div', {
         role: 'dialog', 'aria-label': 'pstack 设置', 'data-pstack-mode-menu': '',
         ref: node => { menuNodes.popup = node },
-        style: { position: 'fixed', left: menu.left, ...(menu.bottom !== undefined ? { bottom: menu.bottom } : { top: menu.top }), width: menu.width,
+        style: { position: 'fixed', left: Math.max(8, Math.min(menu.anchor, menu.viewportWidth - menuWidth - 8)), ...(menu.bottom !== undefined ? { bottom: menu.bottom } : { top: menu.top }), width: menuWidth,
           maxHeight: menu.maxHeight, overflowY: 'auto',
           boxSizing: 'border-box', padding: 6, borderRadius: 10, zIndex: 2147483646, fontSize: 13,
           color: 'var(--dsw-alias-label-primary, #eee)', background: 'var(--dsw-alias-bg-layer-2, #252525)',
@@ -1346,9 +1348,7 @@ window.__ModuleLoader__.load({
           if (menuOpen) { setMenu(null); return }
           const rect = event.currentTarget.getBoundingClientRect()
           const width = window.innerWidth || 1024, height = window.innerHeight || 768
-          const menuWidth = Math.min(taskMode ? 430 : 260, Math.max(0, width - 16))
-          setMenu({ session: props.sessionId, width: menuWidth,
-            left: Math.max(8, Math.min(rect.left, width - menuWidth - 8)),
+          setMenu({ session: props.sessionId, viewportWidth: width, anchor: rect.left,
             ...(rect.top >= 88
               ? { bottom: height - rect.top + 6, maxHeight: Math.max(0, rect.top - 14) }
               : { top: rect.bottom + 6, maxHeight: Math.max(0, height - rect.bottom - 14) }) })
