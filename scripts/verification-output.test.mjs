@@ -1,7 +1,8 @@
 import { registerDelegation } from '../lib/delegation.mjs'
 import { registerCollaboration } from '../lib/collaboration.mjs'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, readdir, writeFile, chmod, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,12 @@ import { pathToFileURL } from 'node:url'
 import { registerWorkspaceTasks } from '../lib/workspace-tasks.mjs'
 import { registerSessionRuntime } from '../lib/session-runtime.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
+
+if (!process.env.DSH_PSTACK_CACHE_KEY_DIR) {
+  const cacheKeyDir = mkdtempSync(join(tmpdir(), 'pstack-output-cache-key-'))
+  process.env.DSH_PSTACK_CACHE_KEY_DIR = cacheKeyDir
+  after(() => rmSync(cacheKeyDir, { recursive: true, force: true }))
+}
 
 test('preflight, PASS/BLOCKED verification and root-write closeout cross the installed native JSON output validator', { skip: !process.env.DSH_HOST_MODULE_ROOT }, async t => {
   const host = name => import(pathToFileURL(`${process.env.DSH_HOST_MODULE_ROOT}/${name}/lib/index.js`).href)

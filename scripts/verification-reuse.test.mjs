@@ -1,11 +1,18 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, writeFile, readFile, chmod, rm, cp, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { verifyProject, REVIEW_POLICY } from '../lib/verification.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
+
+if (!process.env.DSH_PSTACK_CACHE_KEY_DIR) {
+  const cacheKeyDir = mkdtempSync(join(tmpdir(), 'pstack-reuse-cache-key-'))
+  process.env.DSH_PSTACK_CACHE_KEY_DIR = cacheKeyDir
+  after(() => rmSync(cacheKeyDir, { recursive: true, force: true }))
+}
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-cache-'))

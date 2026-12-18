@@ -1,10 +1,17 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, writeFile, readFile, chmod, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runReviewer, verifyProject } from '../lib/verification.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
+
+if (!process.env.DSH_PSTACK_CACHE_KEY_DIR) {
+  const cacheKeyDir = mkdtempSync(join(tmpdir(), 'pstack-diag-cache-key-'))
+  process.env.DSH_PSTACK_CACHE_KEY_DIR = cacheKeyDir
+  after(() => rmSync(cacheKeyDir, { recursive: true, force: true }))
+}
 
 test('timeout evidence retains progress metadata without retaining tokens, messages, tool arguments or output', async () => {
   const secret = 'sk-private-fixture-secret'

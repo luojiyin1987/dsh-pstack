@@ -1,13 +1,20 @@
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, writeFile, chmod, rm, readFile, readdir } from 'node:fs/promises'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { verifyProject, runReviewer, REVIEW_POLICY } from '../lib/verification.mjs'
 import { normalizeConfig } from '../lib/settings.mjs'
 import { buildReviewerInvocation, parseCursorReport, supportsIndependentReview, reviewerConfigurationPath, isValidCursorReport } from '../lib/reviewer-adapter.mjs'
+
+if (!process.env.DSH_PSTACK_CACHE_KEY_DIR) {
+  const cacheKeyDir = mkdtempSync(join(tmpdir(), 'pstack-cursor-cache-key-'))
+  process.env.DSH_PSTACK_CACHE_KEY_DIR = cacheKeyDir
+  after(() => rmSync(cacheKeyDir, { recursive: true, force: true }))
+}
 
 const envelope = (result, extra = {}) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: typeof result === 'string' ? result : JSON.stringify(result), ...extra })
 const diagnostics = () => ({ timeoutMs: 1000, stage: 'output-observed', stdoutBytes: 0, stderrBytes: 0, eventCounts: {}, recentEvents: [], categories: [], dropped: 0, timings: {} })

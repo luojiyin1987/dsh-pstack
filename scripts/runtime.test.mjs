@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, writeFile, readFile, chmod, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, devNull } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { spawnSync, execFileSync } from 'node:child_process'
@@ -14,6 +15,18 @@ import { registerCollaboration } from '../lib/collaboration.mjs'
 import { registerConfigRoute } from '../lib/settings-route.mjs'
 import { configRevision } from '../lib/settings-persistence.mjs'
 import { readonlyDenial } from '../lib/research-policy.mjs'
+
+// Isolate temporary test repositories and review-cache keys from host Git
+// config (e.g. commit.gpgsign / LFS filters) and the user's ~/.dsh directory.
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_GLOBAL = devNull
+delete process.env.GIT_CONFIG_COUNT
+delete process.env.GIT_CONFIG
+if (!process.env.DSH_PSTACK_CACHE_KEY_DIR) {
+  const cacheKeyDir = mkdtempSync(join(tmpdir(), 'pstack-runtime-cache-key-'))
+  process.env.DSH_PSTACK_CACHE_KEY_DIR = cacheKeyDir
+  after(() => rmSync(cacheKeyDir, { recursive: true, force: true }))
+}
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'pstack-runtime-'))
