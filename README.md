@@ -1,6 +1,21 @@
 # DSH pstack
 
-**English** · [中文](README.zh.md) · [Documentation](docs/README.md)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh.md">中文</a>
+</p>
+
+<p align="center">
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/Documentation-1677BA?logo=googledocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="docs/GUIDE.md"><img src="https://img.shields.io/badge/User%20Guide-536DFE?logo=readthedocs&amp;logoColor=white" alt="User Guide"></a>
+  <a href="https://github.com/zzalancelot/dsh-pstack/issues"><img src="https://img.shields.io/badge/Issues-23845B?logo=github&amp;logoColor=white" alt="Issues"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/ds-harness-pstack"><img src="https://img.shields.io/npm/v/ds-harness-pstack?logo=npm&amp;logoColor=white&amp;color=CB3837" alt="Latest npm version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1677BA" alt="MIT license"></a>
+  <a href="https://github.com/zzalancelot/dsh-pstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/zzalancelot/dsh-pstack/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="CI status"></a>
+  <a href="https://www.npmjs.com/package/ds-harness-pstack"><img src="https://img.shields.io/npm/dm/ds-harness-pstack?color=20A77B&amp;label=Downloads/month" alt="Monthly npm downloads"></a>
+</p>
 
 DSH pstack brings [Lauren Tan’s pstack workflow](NOTICE) to DeepSeek Harness. Use `/pstack` to investigate a bug, compare proposals and review a fix in one conversation. For work across modules, dispatch tasks to separate sessions and keep taking requests in the parent conversation.
 
@@ -42,9 +57,23 @@ Check that placing an order reduces stock exactly once and that a failed order
 leaves it unchanged. Run the integration tests and report any gaps.
 ```
 
-1. **Dispatch.** The parent turns the request into assignments, constraints and acceptance criteria. Once it saves the dispatch receipt, it can take another request while work continues.
-2. **Plan and coordinate.** Each worker designs a solution from its assignment, then registers the files it needs to read or change and the interfaces it uses. Overlapping writes wait for release. The parent resolves incompatible plans. Workers request [exclusive resources](docs/GUIDE.md#exclusive-resources) when needed.
-3. **Verify together.** After all required tasks succeed, an independent Standard session checks the integrated result against the original request and any revisions. It runs the required checks, including `test:integration` and `test:e2e` when declared in the root `package.json`. Missing required evidence blocks acceptance.
+```mermaid
+flowchart TD
+    P["Parent dispatches tasks and saves the receipt"] --> N(["Parent ready for the next request"])
+    P --> R["Workers register resources and queue on conflicts"]
+    R --> A["Build and test orders"]
+    R --> B1["Build and test inventory"]
+    A --> V["Independent session tests both modules together"]
+    B1 --> V
+    V -->|Pass| D(["Verified"])
+    V -->|Defect traced to a task| F["Targeted repair, up to two rounds"]
+    F -->|Retest| V
+    V -->|Missing evidence or unresolved issues| B["Blocked"]
+```
+
+Workers follow the parent’s assignments and register their interfaces before editing. The parent resolves incompatible plans. Workers acquire [exclusive resources](docs/GUIDE.md#exclusive-resources) only when needed.
+
+After all required tasks pass, a separate Standard session checks the original request and any revisions. If the root `package.json` defines `test:integration` or `test:e2e`, each declared suite must pass.
 
 **Is work still running?** The parent can be idle while workers are active. Open **Task and approval center** (任务与审批中心) in the same status menu. Expand a task to see its mode, write scope, blockers and test results. The DSH subagent count alone cannot tell you how many independent sessions are running.
 

@@ -1,6 +1,21 @@
 # DSH pstack
 
-[English](README.md) · **中文** · [文档](docs/README.md)
+<p align="center">
+  <a href="README.md">English</a> · <strong>中文</strong>
+</p>
+
+<p align="center">
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/%E6%96%87%E6%A1%A3%E4%B8%AD%E5%BF%83-1677BA?logo=googledocs&amp;logoColor=white" alt="文档中心"></a>
+  <a href="docs/GUIDE.zh.md"><img src="https://img.shields.io/badge/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97-536DFE?logo=readthedocs&amp;logoColor=white" alt="使用指南"></a>
+  <a href="https://github.com/zzalancelot/dsh-pstack/issues"><img src="https://img.shields.io/badge/%E9%97%AE%E9%A2%98%E5%8F%8D%E9%A6%88-23845B?logo=github&amp;logoColor=white" alt="问题反馈"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/ds-harness-pstack"><img src="https://img.shields.io/npm/v/ds-harness-pstack?logo=npm&amp;logoColor=white&amp;color=CB3837" alt="npm 最新版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-MIT-1677BA" alt="MIT 许可证"></a>
+  <a href="https://github.com/zzalancelot/dsh-pstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/zzalancelot/dsh-pstack/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="持续集成状态"></a>
+  <a href="https://www.npmjs.com/package/ds-harness-pstack"><img src="https://img.shields.io/npm/dm/ds-harness-pstack?color=20A77B&amp;label=%E6%9C%88%E4%B8%8B%E8%BD%BD%E9%87%8F" alt="npm 月下载量"></a>
+</p>
 
 DSH pstack 将 [Lauren Tan 的 pstack 工作方法](NOTICE)带到 DeepSeek Harness。你可以在一个会话中用 `/pstack` 排查缺陷、比较方案、评审修复结果。需求涉及多个模块时，父会话可以把工作分给独立会话，派单后继续接收新需求。
 
@@ -42,9 +57,23 @@ ds-harness-pstack@0.70.2
 最后运行集成测试，列出尚未验证的情况。
 ```
 
-1. **派单。** 父会话理解需求，写明每项任务的目标、约束和验收标准。派单回执保存后，父会话就可以接收下一条需求，已派发的任务在后台继续执行。
-2. **设计与协调。** 工作会话根据分配到的任务设计方案，再登记读写文件范围和接口。写入范围重叠时排队等待，方案不兼容时交由父会话协调。需要时再申请[独占资源](docs/GUIDE.zh.md#独占资源轮换)。
-3. **整体验收。** 所有必要任务成功后，独立的 Standard 会话对照原始需求和后续修订检查集成结果。根目录 `package.json` 中声明的 `test:integration` 和 `test:e2e` 都必须运行并通过。缺少必需的测试证据时，验收会被阻塞。
+```mermaid
+flowchart TD
+    P["父会话派单并保存回执"] --> N(["父会话可接收下一条需求"])
+    P --> R["工作会话登记资源，冲突时排队"]
+    R --> A["订单开发与自测"]
+    R --> B1["库存开发与自测"]
+    A --> V["独立验收会话执行跨模块测试"]
+    B1 --> V
+    V -->|通过| D(["验收完成"])
+    V -->|缺陷可定位| F["定向修复，最多两轮"]
+    F -->|重新验收| V
+    V -->|证据不足或问题未解决| B["阻塞"]
+```
+
+工作会话按父会话分配的任务设计方案，修改前登记接口。方案不兼容时由父会话协调，需要时再申请[独占资源](docs/GUIDE.zh.md#独占资源轮换)。
+
+所有必要任务通过后，独立的 Standard 会话对照原始需求和后续修订验收。根目录 `package.json` 中声明的 `test:integration` 和 `test:e2e` 都必须运行并通过。
 
 **父会话显示“空闲中”，任务还在跑吗？** 父会话空闲时，工作会话仍可继续执行。打开输入框旁状态菜单里的 **任务与审批中心**，展开任务即可查看模式、写入范围、阻塞原因和测试结果。仅凭 DSH 的“子智能体”计数无法判断正在运行的独立工作会话数量。
 

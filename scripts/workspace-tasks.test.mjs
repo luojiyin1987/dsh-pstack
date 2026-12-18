@@ -887,6 +887,42 @@ test('HTTP toggle rejects during a long wait instead of taking effect after comp
   assert.equal(await f.tasks.setEnabled('root', false), false)
 })
 
+test('pstack-off with cancelled history permits both switch directions through HTTP while idle', async t => {
+  const f = await fixture(t), mounts = []
+  await f.tasks.setEnabled('root', true)
+  const path = join(f.cwd, '.pstack/workspace-tasks/root.json')
+  const data = JSON.parse(await readFile(path, 'utf8'))
+  data.tasks = [{ id: 'task-1', goalId: 'G-1', status: 'cancelled', mode: 'lite' }]
+  data.nextId = 2
+  await writeFile(path, JSON.stringify(data))
+  f.root.session.active = false
+  const runtime = registerSessionRuntime(f.ctx, f.settings, { isActive: session => session.active })
+  const tasks = registerWorkspaceTasks(f.ctx, f.settings, runtime)
+  f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
+  registerConfigRoute(f.ctx, f.settings, undefined, runtime, tasks)
+  const request = async enabled => {
+    let status, value
+    const get = enabled === undefined
+    await mounts[0].handler({
+      method: get ? 'GET' : 'POST', url: '/api/dsh-pstack/' + (get ? 'mode?session=root' : 'task-mode'),
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({ session: 'root', enabled })) },
+    }, { writeHead(code) { status = code }, end(data) { value = JSON.parse(data) } })
+    return { status, value }
+  }
+  assert.equal(runtime.execution('root'), null)
+  for (const enabled of [false, true]) {
+    const { value } = await request()
+    assert.equal(value.taskMode, !enabled)
+    assert.equal(value.taskSwitchLocked, false, value.taskSwitchLockedReason)
+    assert.deepEqual(await request(enabled), { status: 200, value: { ok: true, session: 'root', taskMode: enabled } })
+  }
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).tasks[0].status, 'cancelled')
+  assert.equal(f.root.session.active, false)
+  f.states.get('root').running = true
+  assert.equal((await request()).value.taskSwitchLocked, true)
+  assert.equal((await request(false)).status, 409)
+})
+
 test('HTTP mode reports switch lock and task-mode returns conflict without changing state', async t => {
   const f = await fixture(t), mounts = []
   f.services.webServer = { register(spec) { mounts.push(spec); return () => {} } }
