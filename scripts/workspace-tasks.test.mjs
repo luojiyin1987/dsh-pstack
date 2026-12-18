@@ -3649,3 +3649,152 @@ test('Full cancelling a prerequisite fails its dependent and blocks the goal ins
   // An independent sibling with no cancelled dependency still progresses.
   assert.equal(group.tasks.find(t => t.id === c.id).status, 'running')
 })
+
+test('Full writer barrier prevents multi-scope starvation while keeping disjoint scopes parallel', async t => {
+  const f = await fullFixture(t)
+  const a1 = await f.start('A1')
+  const wide = await f.start('Wide')
+  const b1 = await f.start('B1')
+  const c1 = await f.start('C1')
+
+  // A1 holds src/a. Wide needs both src/a and src/b, so it parks on resources.
+  assert.equal((await f.plan(a1, 'src/a')).parked, undefined)
+  const widePlan = await f.work(wide, { action: 'register', plan: 'refactor a+b', writeScopes: ['src/a', 'src/b'] })
+  assert.equal(widePlan.parked, 'resources')
+  assert.deepEqual(widePlan.blockers, [a1.id])
+  f.stop(wide)
+  await f.sync()
+  const wideView = (await f.view()).goals[1].tasks[0]
+  assert.equal(wideView.status, 'parked')
+  assert.equal(wideView.barrier, true)
+
+  // Disjoint scope src/c is unaffected by Wide's barrier and runs immediately.
+  assert.equal((await f.plan(c1, 'src/c')).parked, undefined)
+
+  // B1 wants src/b. Without a writer barrier B1 would jump ahead of Wide and
+  // keep Wide starved forever as alternating src/a and src/b tasks arrive.
+  const b1Plan = await f.plan(b1, 'src/b')
+  assert.equal(b1Plan.parked, 'resources')
+  assert.deepEqual(b1Plan.blockers, [wide.id])
+  f.stop(b1)
+  await f.sync()
+
+  // Complete A1 and its acceptance: Wide must now acquire both scopes before B1.
+  await f.finish(a1)
+  const a1Acceptance = await f.started((await f.view()).goals[0].tasks.at(-1))
+  await f.check(a1Acceptance)
+  await f.work(a1Acceptance, { action: 'report', verdict: 'PASS', evidence: 'ok', coverage: ['ok'] })
+  finishChild(f, a1Acceptance)
+  f.stop(a1Acceptance)
+  await f.sync()
+
+  assert.equal((await f.started((await f.view()).goals[1].tasks[0])).status, 'running')
+  const b1Waiting = (await f.view()).goals[2].tasks[0]
+  assert.equal(b1Waiting.status, 'parked')
+  assert.deepEqual(b1Waiting.blockers, [wide.id])
+
+  // Once Wide and its acceptance complete, B1 acquires src/b and runs.
+  await f.finish(wide)
+  const wideAcceptance = await f.started((await f.view()).goals[1].tasks.at(-1))
+  await f.check(wideAcceptance)
+  await f.work(wideAcceptance, { action: 'report', verdict: 'PASS', evidence: 'ok', coverage: ['ok'] })
+  finishChild(f, wideAcceptance)
+  f.stop(wideAcceptance)
+  await f.sync()
+
+  assert.equal((await f.started((await f.view()).goals[2].tasks[0])).status, 'running')
+})
+
+test('Full writer barrier never deadlocks unsatisfied dependencies and activates once prerequisites complete', async t => {
+  const f = await fullFixture(t)
+  const goal = await f.dispatch('dep barrier', { tasks: [
+    { title: 'dep', prompt: 'build base' },
+    { title: 'dependent', prompt: 'extend base' },
+  ] })
+  const [dep, dependent] = await Promise.all(goal.tasks.map(row => f.started(row)))
+  const other = await f.start('Other')
+  const late = await f.start('Late')
+
+  // Dependent registers first on [src/a, src/b] while waiting for dep.
+  // Because its dependency is unmet, it must NOT raise a writer barrier.
+  const depntPlan = await f.work(dependent, { action: 'register', plan: 'use base', writeScopes: ['src/a', 'src/b'], dependencies: [dep.id] })
+  assert.equal(depntPlan.parked, 'resources')
+  assert.deepEqual(depntPlan.blockers, [dep.id])
+  f.stop(dependent)
+  await f.sync()
+  assert.equal((await f.view()).goals[0].tasks.find(item => item.id === dependent.id).barrier, false)
+
+  // Both dep (on src/a) and unrelated other (on src/b) must run without deadlock.
+  assert.equal((await f.plan(dep, 'src/a')).parked, undefined)
+  assert.equal((await f.plan(other, 'src/b')).parked, undefined)
+
+  // Once dep finishes, dependent's prerequisites are satisfied, but other still
+  // holds src/b. Dependent now activates its writer barrier and blocks late.
+  await f.finish(dep)
+  const depntWaiting = (await f.view()).goals[0].tasks.find(item => item.id === dependent.id)
+  assert.equal(depntWaiting.status, 'parked')
+  assert.equal(depntWaiting.barrier, true)
+  assert.deepEqual(depntWaiting.blockers, [other.id])
+
+  const latePlan = await f.plan(late, 'src/a')
+  assert.equal(latePlan.parked, 'resources')
+  assert.deepEqual(latePlan.blockers, [dependent.id])
+})
+
+test('Full writer barrier clears on pause and unblocks waiting tasks immediately', async t => {
+  const f = await fullFixture(t)
+  const a1 = await f.start('A1')
+  const wide = await f.start('Wide')
+  const b1 = await f.start('B1')
+
+  await f.plan(a1, 'src/a')
+  await f.work(wide, { action: 'register', plan: 'refactor a+b', writeScopes: ['src/a', 'src/b'] })
+  f.stop(wide)
+  await f.sync()
+
+  const b1Plan = await f.plan(b1, 'src/b')
+  assert.equal(b1Plan.parked, 'resources')
+  assert.deepEqual(b1Plan.blockers, [wide.id])
+  f.stop(b1)
+  await f.sync()
+
+  // Pausing Wide drops its barrier so B1 can immediately take src/b.
+  await f.control(wide.goalId, { action: 'pause', taskId: wide.id }, 'user')
+  assert.equal((await f.started((await f.view()).goals[2].tasks[0])).status, 'running')
+})
+
+test('Full writer barrier blocks overlapping cross-coordinator and legacy writers', async t => {
+  const f = await fullFixture(t)
+  const bSession = { id: 'coord-B', header: { cwd: f.cwd, agentPreset: 'fixture' }, active: true, events: [],
+    append(type, data) { this.events.push({ type, data }) }, snapshotEvents() { return this.events } }
+  f.agents.set('coord-B', { session: bSession })
+  f.states.set('coord-B', { running: false, queue: [], pendingInput: [] })
+  await f.tasks.setEnabled('coord-B', true)
+  const run = (name, agent, args, extra) => f.definitions.get(name).definition.execute(args, { agent, signal: new AbortController().signal, ...extra })
+  const coordB = f.agents.get('coord-B')
+
+  const a1 = await f.start('A1')
+  const wide = await f.start('Wide')
+  await f.plan(a1, 'src/a')
+  await f.work(wide, { action: 'register', plan: 'refactor a+b', writeScopes: ['src/a', 'src/b'] })
+  f.stop(wide)
+  await f.sync()
+
+  // Peer coordinator registers on src/b -> blocked by Wide's barrier across cwd.
+  const bReceipt = await run('pstack_task_create', coordB, { title: 'PeerB', prompt: 'PeerB' }, { callId: 'PeerB', concludeTurn() {} })
+  let peerB = await f.tasks.get(coordB, bReceipt.tasks[0].id)
+  while (peerB.status === 'starting') {
+    await new Promise(r => setTimeout(r, 5))
+    peerB = await f.tasks.get(coordB, bReceipt.tasks[0].id)
+  }
+  const peerPlan = await f.plan(peerB, 'src/b')
+  assert.equal(peerPlan.parked, 'resources')
+  assert.deepEqual(peerPlan.blockers, [wide.id])
+
+  // A queued legacy writer overlapping src/b also waits behind Wide's barrier,
+  // while a disjoint legacy writer on src/d starts immediately.
+  const legacyBlocked = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/b'] })
+  assert.equal(legacyBlocked.status, 'queued')
+  const legacyFree = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/d'] })
+  assert.notEqual(legacyFree.status, 'queued')
+})
