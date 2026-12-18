@@ -6,7 +6,7 @@
       "kind": "command",
       "command": "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_PARAMETERS; node scripts/release.mjs",
       "confirm": true,
-      "description": "首次补发 v0.70.2 的 GitHub Release，之后递增补丁版本并推送至 GitHub Actions 发布。需要干净的 main 分支。",
+      "description": "递增补丁版本并推送到 GitHub Actions，发布 npm、GitHub Packages 和 GitHub Release。需要干净的 main 分支。",
       "timeoutMs": 600000
     },
     {

@@ -98,9 +98,72 @@ test('registry retries only accept identical bytes and select only the latest ch
   }
   assert.match(run('publish', integrity, '0.70.2').stderr, /Never republish/)
   assert.match(run('publish', 'wrong').stderr, /different bytes/)
+  assert.match(run('source', 'wrong').stderr, /different bytes/)
+  assert.match(run('source', 'wrong', '0.70.2').stderr, /different bytes/)
+  write('artifacts/notes.md', 'Existing release notes')
+  const source = run('source', integrity)
+  assert.equal(source.status, 0, source.stderr)
+  assert.equal(read('artifacts/notes.md'), 'Existing release notes')
   for (const action of ['publish', 'attach']) {
     const result = run(action, integrity)
     assert.equal(result.status, 0, result.stderr)
   }
   assert.equal(read('artifacts/notes.md'), 'Changes\n')
+})
+
+test('GitHub Packages mirror checks scoped bytes and never retries an ambiguous upload', t => {
+  const { cwd, env, write } = fixture(t)
+  mkdirSync(join(cwd, 'artifacts'))
+  const name = '@zzalancelot/ds-harness-pstack'
+  const version = '0.70.2'
+  const filename = 'zzalancelot-ds-harness-pstack-0.70.2.tgz'
+  const integrity = 'sha512-' + createHash('sha512').update('mirror').digest('base64')
+  write('artifacts/' + filename, 'mirror')
+  write('artifacts/github-package-report.json', JSON.stringify({ name, version, filename, integrity }))
+  const script = new URL('../.github/github-package.mjs', import.meta.url).href
+  const run = responses => {
+    // Do not allow either registry access or a real npm process in this fixture.
+    const code = `
+      import assert from 'node:assert/strict'
+      import cp from 'node:child_process'
+      import { syncBuiltinESMExports } from 'node:module'
+      cp.execFileSync = (cmd, args) => {
+        assert.equal(cmd, 'npm')
+        console.log(JSON.stringify(args))
+      }
+      syncBuiltinESMExports()
+      const queue = ${JSON.stringify(responses)}
+      globalThis.fetch = async (url, options) => {
+        assert.equal(url, 'https://npm.pkg.github.com/@zzalancelot%2fds-harness-pstack')
+        assert.equal(options.headers.authorization, 'Bearer fixture')
+        const response = queue.shift()
+        assert.ok(response)
+        return typeof response === 'number' ? new Response(null, { status: response }) : Response.json(response)
+      }
+      await import('${script}')
+      assert.equal(queue.length, 0)
+    `
+    return spawnSync(process.execPath, ['--input-type=module', '-e', code, 'fixture', version],
+      { cwd, env: { ...env, PATH: cwd, NODE_AUTH_TOKEN: 'fixture' }, encoding: 'utf8' })
+  }
+  const exists = { name, versions: { [version]: { name, version, dist: { integrity } } } }
+  const create = run([404, exists])
+  assert.equal(create.status, 0, create.stderr)
+  assert.match(create.stdout, /"publish","artifacts\/zzalancelot-ds-harness-pstack-0.70.2.tgz"/)
+  assert.match(create.stdout, /--registry=https:\/\/npm.pkg.github.com/)
+  assert.match(create.stdout, /--ignore-scripts/)
+  assert.match(create.stdout, /--tag=latest/)
+  const older = run([{ name, versions: {}, 'dist-tags': { latest: '0.70.10' } }, exists])
+  assert.equal(older.status, 0, older.stderr)
+  assert.match(older.stdout, /--tag=historical/)
+  const retry = run([exists])
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.doesNotMatch(retry.stdout, /"publish"/)
+  for (const response of [401, 403, 500, { name, versions: { [version]: { name, version, dist: { integrity: 'sha512-other' } } } }]) {
+    const failure = run([response])
+    assert.notEqual(failure.status, 0)
+    assert.doesNotMatch(failure.stdout, /"publish"/)
+  }
+  write('artifacts/' + filename, 'modified')
+  assert.match(run([]).stderr, /archive changed/)
 })

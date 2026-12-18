@@ -20,6 +20,8 @@ Confirm installation, enable the plugin and restart if prompted. Configure model
 
 The official npm package is [ds-harness-pstack](https://www.npmjs.com/package/ds-harness-pstack). The shorter name `dsh-pstack` belongs to a different package.
 
+For GitHub Packages users, the alternative package is `@zzalancelot/ds-harness-pstack`. Configure the `@zzalancelot` scope for `https://npm.pkg.github.com` and follow [GitHub’s npm authentication instructions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry). Install only one distribution per profile. Both register the same pstack tools. The npm installation above remains the default.
+
 ### CLI installation
 
 Open Desktop once to initialize its profile, then fully quit the app. Use the `dsh` launcher supplied by that Desktop installation to add the npm package to the Desktop profile.

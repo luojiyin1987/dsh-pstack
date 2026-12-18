@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 
 const [action, version] = process.argv.slice(2)
 assert.match(version, /^\d+\.\d+\.\d+$/)
-assert.ok(['publish', 'attach'].includes(action))
+assert.ok(['publish', 'attach', 'source'].includes(action))
 const name = 'ds-harness-pstack'
 const file = name + '-' + version + '.tgz'
 const path = 'artifacts/' + file
@@ -48,6 +48,9 @@ if (action === 'publish') {
     assert.equal(hash(original), expected)
     writeFileSync(path, original)
   }
+}
+
+if (action === 'attach') {
   const notes = readFileSync('CHANGELOG.md', 'utf8').split(/\n## v\d+\.\d+\.\d+\n/)[0]
   assert.ok(notes.startsWith('## v' + version + '\n'), 'Missing changelog entry for this release')
   writeFileSync('artifacts/notes.md', notes.slice(notes.indexOf('\n')).trim() + '\n')

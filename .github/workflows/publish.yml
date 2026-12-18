@@ -7,6 +7,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      backfill_packages:
+        description: 'Mirror the original npm 0.70.2 to GitHub Packages only (main branch)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,6 +94,42 @@ jobs:
           name: verified-package
           path: artifacts
       - run: node .github/release-package.mjs publish "${{ needs.verify.outputs.version }}"
+
+  github-packages:
+    name: Mirror npm to GitHub Packages
+    needs: [verify, publish]
+    if: >-
+      !cancelled() && github.repository == 'zzalancelot/dsh-pstack' && needs.verify.result == 'success' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && needs.publish.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.backfill_packages))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ github.event_name == 'workflow_dispatch' && '0.70.2' || needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://npm.pkg.github.com
+          scope: '@zzalancelot'
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-package
+          path: artifacts
+      - name: Confirm source integrity and test the scoped copy offline
+        run: |
+          node .github/release-package.mjs source "$VERSION"
+          node scripts/check-pack.mjs --github "$VERSION"
+      - name: Publish scoped copy
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/github-package.mjs "$VERSION"
 
   release:
     name: Publish GitHub Release

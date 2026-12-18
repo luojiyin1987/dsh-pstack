@@ -20,6 +20,8 @@ ds-harness-pstack@0.70.2
 
 本项目在 npm 上的包名是 [ds-harness-pstack](https://www.npmjs.com/package/ds-harness-pstack)。名称较短的 `dsh-pstack` 是另一个包。
 
+默认推荐上面的 npm 安装方式。使用 GitHub Packages 时，包名为 `@zzalancelot/ds-harness-pstack`。将 `@zzalancelot` 作用域指向 `https://npm.pkg.github.com`，并按 [GitHub 官方说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry) 配置认证。两个渠道会注册相同的 pstack 工具，同一配置中只安装一个版本。
+
 ### 命令行安装
 
 首次使用时先打开一次 Desktop 完成初始化，然后完全退出应用。使用该 Desktop 自带的 `dsh` 启动器，将 npm 包安装到桌面端的配置中。

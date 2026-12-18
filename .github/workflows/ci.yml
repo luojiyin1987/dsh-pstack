@@ -82,11 +82,14 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check:pack
+      - name: Test the GitHub Packages mirror offline
+        run: node scripts/check-pack.mjs --github "$(node -p "require('./package.json').version")"
       - uses: actions/upload-artifact@v4
         with:
           name: npm-package-${{ github.sha }}
           path: |
             artifacts/*.tgz
             artifacts/package-report.json
+            artifacts/github-package-report.json
           if-no-files-found: error
           retention-days: 14
