@@ -3765,13 +3765,8 @@ test('Full writer barrier clears on pause and unblocks waiting tasks immediately
 
 test('Full writer barrier blocks overlapping cross-coordinator and legacy writers', async t => {
   const f = await fullFixture(t)
-  const bSession = { id: 'coord-B', header: { cwd: f.cwd, agentPreset: 'fixture' }, active: true, events: [],
-    append(type, data) { this.events.push({ type, data }) }, snapshotEvents() { return this.events } }
-  f.agents.set('coord-B', { session: bSession })
-  f.states.set('coord-B', { running: false, queue: [], pendingInput: [] })
+  const coordB = addCoordinator(f, 'coord-B')
   await f.tasks.setEnabled('coord-B', true)
-  const run = (name, agent, args, extra) => f.definitions.get(name).definition.execute(args, { agent, signal: new AbortController().signal, ...extra })
-  const coordB = f.agents.get('coord-B')
 
   const a1 = await f.start('A1')
   const wide = await f.start('Wide')
@@ -3781,12 +3776,8 @@ test('Full writer barrier blocks overlapping cross-coordinator and legacy writer
   await f.sync()
 
   // Peer coordinator registers on src/b -> blocked by Wide's barrier across cwd.
-  const bReceipt = await run('pstack_task_create', coordB, { title: 'PeerB', prompt: 'PeerB' }, { callId: 'PeerB', concludeTurn() {} })
-  let peerB = await f.tasks.get(coordB, bReceipt.tasks[0].id)
-  while (peerB.status === 'starting') {
-    await new Promise(r => setTimeout(r, 5))
-    peerB = await f.tasks.get(coordB, bReceipt.tasks[0].id)
-  }
+  const bReceipt = await dispatchPeer(f, coordB, 'PeerB')
+  const peerB = await pollPeer(f, coordB, bReceipt.tasks[0].id)
   const peerPlan = await f.plan(peerB, 'src/b')
   assert.equal(peerPlan.parked, 'resources')
   assert.deepEqual(peerPlan.blockers, [wide.id])
@@ -3797,4 +3788,37 @@ test('Full writer barrier blocks overlapping cross-coordinator and legacy writer
   assert.equal(legacyBlocked.status, 'queued')
   const legacyFree = await f.tasks.create(f.root, { ...taskArgs, writeScopes: ['src/d'] })
   assert.notEqual(legacyFree.status, 'queued')
+})
+
+test('Full re-registering scopes wakes a parked peer coordinator waiting on the released grant', async t => {
+  const f = await fullFixture(t)
+  const coordB = addCoordinator(f, 'coord-B')
+  await f.tasks.setEnabled('coord-B', true)
+
+  const a = await f.start('A')
+  const bReceipt = await dispatchPeer(f, coordB, 'WideB')
+  const wideB = await pollPeer(f, coordB, bReceipt.tasks[0].id)
+
+  // Coord A holds src/a; Coord B waits on src/a + src/b with an active barrier.
+  assert.equal((await f.plan(a, 'src/a')).parked, undefined)
+  const bPlan = await f.work(wideB, { action: 'register', plan: 'refactor a+b', writeScopes: ['src/a', 'src/b'] })
+  assert.equal(bPlan.parked, 'resources')
+  assert.deepEqual(bPlan.blockers, [a.id])
+  f.stop(wideB)
+
+  const bFile = join(f.cwd, '.pstack', 'workspace-tasks', 'coord-B.json')
+  assert.equal(await awaitStatus(bFile, wideB.id, 'parked'), 'parked')
+  // Wait past B's own turn/end wakeup window so B has no live tasks or timers
+  // left; only A releasing its grant can wake B afterwards.
+  await new Promise(resolve => setTimeout(resolve, 900))
+  assert.equal(await persistedStatus(bFile, wideB.id), 'parked')
+
+  // Coord A expands its plan to include src/c, releasing its grant on src/a and
+  // parking behind B's barrier. B must wake automatically without manual refresh.
+  const expanded = await f.work(a, { action: 'register', plan: 'expand to c', writeScopes: ['src/c'] })
+  assert.equal(expanded.parked, 'resources')
+  assert.deepEqual(expanded.blockers, [wideB.id])
+  f.stop(a)
+
+  assert.equal(await awaitStatus(bFile, wideB.id, 'running'), 'running')
 })
