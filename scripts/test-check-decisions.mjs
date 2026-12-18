@@ -12,7 +12,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, devNull } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,6 +23,11 @@ const LOG = join(REPO, 'decisions.tsv')
 const scratch = mkdtempSync(join(tmpdir(), 'dsh-pstack-decisions-'))
 const logPath = join(scratch, 'decisions.tsv')
 const baselinePath = join(scratch, '.decisions-baseline')
+
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+process.env.GIT_CONFIG_GLOBAL = devNull
+delete process.env.GIT_CONFIG_COUNT
+delete process.env.GIT_CONFIG
 
 function git(args) {
   return execFileSync('git', args, { cwd: scratch, encoding: 'utf8' })
