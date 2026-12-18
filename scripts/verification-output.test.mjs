@@ -74,6 +74,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.equal(result.isError, false, JSON.stringify(result))
   assert.deepEqual(JSON.parse(JSON.stringify(result.value)), result.value)
   assert.equal(result.value.writingEvidence.length, 1)
+  assert.equal(JSON.parse(result.content[0].text).writes[0].path, 'root-created.mjs')
   assert.equal(result.value.writingEvidence[0].runId, null, 'a root write has no child run id')
   assert.deepEqual(await readdir(original), [])
 
@@ -108,7 +109,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   assert.deepEqual(names(worker), [], 'ordinary session')
   assert.deepEqual(names(agent), common)
   await tasks.setEnabled(session.id, true)
-  assert.deepEqual(names(agent), [...common, 'pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control', 'pstack_task_batch'].sort())
+  assert.deepEqual(names(agent), ['pstack_task_create', 'pstack_task_status', 'pstack_task_output', 'pstack_task_control', 'pstack_task_batch'].sort())
   let sequence = 0
   const run = async (name, args) => {
     const batch = await tools.execute({ agent, signal: new AbortController().signal,
@@ -183,6 +184,7 @@ const mode=await readFile(join(process.cwd(),'mode'),'utf8');if(mode==='exit')pr
   const receipt = (await tools.execute({ agent: worker, signal: new AbortController().signal, calls: [call] })).results[0].result
   assert.equal(receipt.isError, false, JSON.stringify(receipt))
   assert.equal(receipt.value.verdict, 'VERIFIED', JSON.stringify(receipt.value))
+  assert.deepEqual(JSON.parse(receipt.content[0].text).writingEvidence, receipt.value.writingEvidence)
   child.append('tool/result', { turn: 1, step: 1, message: createToolResultMessage({
     callId: call.id, content: receipt.content, isError: receipt.isError }) }, { surfaceOp: 'append' })
   child.append('assistant/message', { turn: 1, step: 2, stream: [], message: { id: 'final', role: 'assistant',

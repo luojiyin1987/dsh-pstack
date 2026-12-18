@@ -83,3 +83,83 @@ test('review text stays bounded as event counts grow while evidence, findings an
   const missing = { ...result, evidence: undefined }
   assert.equal(reviewNotice({}, missing), missing)
 })
+
+test('unchanged entry and preflight reuse only live identical history', async () => {
+  const { retainedEntry, retainedNotice } = await import('../lib/model-context.mjs')
+  const entry = { id: 'first', source: { kind: 'skill-invocation', name: 'focus', form: 'instructions' },
+    content: [{ type: 'text', text: '## Active settings\n' + 'configuration '.repeat(500) }] }
+  const audit = { source: { kind: 'pstack-audit' }, content: [{ type: 'text', text: 'ready'.repeat(400) }] }
+  const user = { source: { kind: 'user' }, content: entry.content }
+  const history = [entry, audit]
+  const session = { deriveMessages: () => history }
+  const incoming = { ...entry, id: 'new' }
+  const render = () => retainedEntry(session, [user, incoming], ['focus'])
+  const [original, repeated] = render()
+  assert.equal(original, user)
+  assert.equal(repeated.id, 'new')
+  assert.deepEqual(repeated.source, entry.source)
+  assert.ok(repeated.content[0].text.length * 100 < entry.content[0].text.length)
+  const text = audit.content[0].text
+  assert.equal(retainedNotice(session, text, true), text)
+  assert.equal(retainedNotice(session, 'blocked', false), 'blocked')
+  assert.ok(retainedNotice(session, text, false).length < 50)
+  history.push(repeated)
+  assert.deepEqual(render()[1], repeated)
+  history.push({ source: { kind: 'compact-checkpoint' } })
+  assert.equal(render()[1], incoming)
+  assert.equal(retainedNotice(session, text, false), text)
+  history.pop()
+  history.push({ source: { kind: 'skill-invocation', name: 'pstack-off' } })
+  assert.equal(render()[1], incoming)
+  history.pop()
+  incoming.content = [{ type: 'text', text: '## Active settings\nnew' }]
+  assert.equal(render()[1], incoming)
+})
+
+test('large unrelated host allowlists do not flood preflight or alter authorization', () => {
+  const route = 'demo/model'
+  const routes = Array.from({ length: 10000 }, (_, i) => 'unrelated/' + i).concat(route)
+  const authorization = { known: true, routes, reason: 'host' }
+  const result = { authorization, entryAuthorization: { routes, issues: ['check'], message: 'audit' },
+    status: 'ready', roles: { code: { route, status: 'available' } }, extraBindings: {}, pools: {} }
+  const text = preflightNotice(result, true)
+  assert.ok(text.length < 1000)
+  const view = JSON.parse(text.split('\n')[1])
+  assert.equal(view.authorization.totalRoutes, routes.length)
+  assert.deepEqual(view.authorization.configuredRoutes, [route])
+  assert.deepEqual(view.entryAuthorization.issues, ['check'])
+  assert.equal(result.authorization.routes.length, 10001)
+})
+
+test('root projection groups repeated writes without touching attribution or failed checks', async () => {
+  const { closeoutNotice } = await import('../lib/model-context.mjs')
+  const receipt = { verdict: 'NOT_VERIFIED', issues: [{ message: 'missing proof' }], writingEvidence:
+    Array.from({ length: 256 }, (_, i) => ({ path: 'a', actor: 'agent', route: i === 255 ? 'other' : 'model',
+      tool: 'write', afterHash: 'a'.repeat(64), beforeHash: 'b'.repeat(64), callId: String(i) })) }
+  assert.equal(closeoutNotice(receipt), receipt)
+  const view = closeoutNotice({ ...receipt, coordinator: true })
+  assert.deepEqual(view.writes.map(w => [w.route, w.count]), [['model', 255], ['other', 1]])
+  assert.deepEqual(view.issues, receipt.issues)
+  assert.equal(view.verdict, 'NOT_VERIFIED')
+  assert.equal(receipt.writingEvidence.length, 256)
+  assert.ok(JSON.stringify(view).length * 100 < JSON.stringify(receipt).length)
+})
+
+test('integration briefing keeps latest proofs, earlier failures, exact criteria and retry context', async () => {
+  const { acceptanceContext } = await import('../lib/workspace-goals.mjs')
+  const output = 'nonempty test evidence'.repeat(100)
+  const pass = { id: 'one', passed: true, output, suite: 'node', fingerprint: 'current' }
+  const deliveries = [{ id: 'a', checks: [{ ...pass, id: 'old' }, { ...pass, id: 'failed', passed: false, output: 'regression' }, pass] },
+    { id: 'b', checks: [{ ...pass, id: 'two', suite: 'integration' }] }]
+  const body = JSON.stringify({ original: 'line one\nline two', objective: 'do it', revisions: ['new'], deliveries })
+  const view = acceptanceContext(body + '\nPrevious failure: missing coverage')
+  assert.equal(view.original, 'line one\nline two')
+  assert.deepEqual(view.revisions, ['new'])
+  assert.equal(view.retry, 'Previous failure: missing coverage')
+  assert.deepEqual(view.deliveries[0].checks, deliveries[0].checks.slice(1))
+  assert.equal(view.deliveries[0].supersededPasses, 1)
+  assert.equal(view.deliveries[1].checks[0].sameOutputAsCheckId, 'one')
+  assert.equal(view.deliveries[1].checks[0].fingerprint, 'current')
+  assert.equal(view.deliveries[1].checks[0].output, undefined)
+  assert.equal(acceptanceContext('legacy'), 'legacy')
+})

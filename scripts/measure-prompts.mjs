@@ -24,7 +24,7 @@ const configured = {
 }
 async function measure(config, profile) {
   const hooks = new Map(), definitions = new Map()
-  const settings = normalizeConfig(config)
+  const settings = normalizeConfig({ ...config, runLedger: false })
   const signal = new AbortController().signal
   const session = id => ({ id, header: { cwd }, snapshotEvents: () => [], append() {},
     deriveMessages: () => [{ source: { kind: 'skill-invocation', name: 'pstack' } }] })
@@ -49,6 +49,14 @@ async function measure(config, profile) {
   const preStep = hooks.get('agent/pre-step')
   const decision = await preStep({ agent, signal }, async () => ({ kind: 'enter', messages: root.deriveMessages() }))
   samples[profile + 'Preflight'] = decision.messages.at(-1).content[0].text.replaceAll(cwd, '/workspace')
+  const invocation = { source: { kind: 'skill-invocation', form: 'instructions', name: 'pstack' },
+    content: [{ type: 'text', text: samples[profile + 'Entry'] }] }
+  root.deriveMessages = () => [invocation, decision.messages.at(-1)]
+  const repeat = message => preStep({ agent, signal }, async () => ({ kind: 'enter', messages: [message] }))
+  const followup = await repeat({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue' }] })
+  samples[profile + 'FollowupNotice'] = followup.messages.at(-1).content[0].text.replaceAll(cwd, '/workspace')
+  const reentry = await repeat(invocation)
+  samples[profile + 'Reentry'] = reentry.messages[0].content[0].text
   registerDelegation(ctx, runtime)
   registerCollaboration(ctx, { ...settings, runtime })
   registerPillTool(ctx)

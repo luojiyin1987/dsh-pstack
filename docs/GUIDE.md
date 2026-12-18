@@ -96,6 +96,14 @@ Roles can also use `cli:<id>` with a discovered executable or explicit path over
 
 `Decision log` defaults to the append-only `decisions.tsv`; strict verification requires command output with completion claims.
 
+### On-demand history
+
+The plugin reuses identical mode instructions and settings only while they remain in the current context. Authorization and route checks still run. Full coordinators see the available scheduling and pill tools. Independent review still writes complete evidence files.
+
+Standard root sessions automatically replace groups of older tool calls and results with an index before new requests. This requires completed pstack turns and estimated savings of at least 32,768 tokens and one quarter of history. It preserves the current and previous turns, human messages, public prose, tool errors and acceptance receipts. New archiving pauses when billion-context owns compression.
+
+DSH retains the original events. In a Standard root session, the model can use `pstack_recall` to search and page through the same session's tool arguments and text results while the index remains visible. Archiving can reduce prefix cache hits and make past details easier to miss. Savings in input volume and cost can differ.
+
 ## Unified delegation and research
 
 Use `pstack_subagent` for read-only research and review. Its isolated preset refuses writes, escalation and further delegation. Use `pstack_implement` for coding under the inherited permissions. Both take `binding`, `description` and `prompt`, with optional `name`, `route` and `fallbackReason`. They check routes automatically and dispatch through DSH native approvals. Missing native support fails visibly.

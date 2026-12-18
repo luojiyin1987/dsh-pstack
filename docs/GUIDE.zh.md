@@ -98,6 +98,14 @@ dsh plugin --profile desktop add -w /absolute/path/to/dsh-pstack
 
 `Decision log` 默认 `decisions.tsv`，只追加；`Verification bar=strict` 要求贴出命令输出证明完成。
 
+### 按需回读历史
+
+插件只在相同指令和配置仍在当前上下文时复用重复的模式正文。授权和路由预检仍会运行。Full 父会话只列出可用的调度工具和快捷动作。完整评审证据仍写入原有文件。
+
+Standard 主会话在新请求前自动检查较早已完成的 pstack 轮次。如果预计能节省至少 32,768 个 token 且达到历史估算量的四分之一，就把符合条件的成组工具调用和结果换成索引。当前轮、上一轮、用户消息、公开说明、工具错误和验收记录均保留。启用 billion-context 时跳过新归档。
+
+原始事件留在 DSH 会话日志中。模型可用 `pstack_recall` 按索引读取同一会话的工具参数和文本结果，支持关键词查找和分页。回读只在 Standard 主会话中可用，且索引须仍在上下文中。归档可能使模型遗漏早期细节或降低前缀缓存命中率。减少输入量并不保证费用同比下降。
+
 ## 统一委派与只读研究
 
 只读研究与评审用 `pstack_subagent`，编码用 `pstack_implement`。两者都需要角色或模型池 `binding`、任务说明 `description` 和完整的 `prompt`，可选 `name`、合格的 `route` 和公开的 `fallbackReason`。工具会自动预检，再通过 DSH 原生管线启动子代理。

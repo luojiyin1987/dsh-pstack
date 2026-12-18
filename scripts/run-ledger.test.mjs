@@ -23,8 +23,8 @@ async function fixture(t) {
   function open(options = {}) {
     const ledger = createRunLedger({ root, ...options })
     const start = key => ledger.start(session, cwd, key, [{ kind: 'user', text: 'SECRET' }])
-    const emit = (type, data) => {
-      const event = { type, data, seq: events.length }
+    const emit = (type, data, surfaceOp) => {
+      const event = { type, data, seq: events.length, surfaceOp }
       events.push(event)
       ledger.event(session, event)
     }
@@ -156,4 +156,21 @@ test('retrying a native session replays no earlier usage, and missing catalog ch
   assert.deepEqual(run.sessions.map(row => row.status), ['completed', 'error', 'completed'])
   assert.deepEqual(run.issues, ['missing-child'])
   assert.doesNotMatch(JSON.stringify(run), /SECRET/)
+})
+
+test('native prunes preserve event continuity without recording phantom results', async t => {
+  const f = await fixture(t)
+  const { ledger, start, emit } = f.open()
+  start('pruned')
+  emit('assistant/message', message(10))
+  emit('tool/call', { ...step, name: 'read', callId: 'read-id' })
+  const result = { message: { source: { callId: 'read-id' } } }
+  emit('tool/result', result, 'append')
+  emit('compaction/prune', { shadowedSeqs: [2] })
+  emit('tool/result', result, { op: 'replace', startSeq: 2, endSeq: 2 })
+  emit('turn/end', { reason: { kind: 'completed' } })
+  await ledger.flush()
+  const run = await f.read('pruned')
+  assert.deepEqual(run.issues, [])
+  assert.deepEqual(run.sessions[0].tools, [{ ...step, name: 'read', outcome: 'ok' }])
 })

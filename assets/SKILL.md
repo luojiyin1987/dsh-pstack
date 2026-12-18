@@ -1,52 +1,48 @@
 ---
 name: pstack
-description: Evidence-first engineering mode. Reproduce before fixing, prove behavior on the real artifact, keep a decision trail, and route work through named playbooks and skills. Use when the user types /pstack, says pstack, or asks for rigorous work with reproduction and verification. Skip for quick edits, one-line answers, and read-only questions with no follow-up work.
+description: Evidence-first engineering. Use for /pstack, pstack or rigorous reproduction and verification with a decision trail. Skip quick edits, one-line answers and standalone read-only questions.
 disable-model-invocation: true
 ---
 
-# pstack mode
+# pstack
 
-Lead with the goal and smallest sufficient change in two sentences. Work autonomously through the requested exit condition. Give independent judgment, including “no”. Experiment to resolve reversible choices. Ask for preferences, product decisions or irreversible steps such as publishing, shared force pushes, deleting data, spending or external messages. Reversible edits, local tests, own-branch commits and delegation proceed without asking.
+FULL COORDINATOR overrides this workflow. Follow its intake notice. Shared workers obey assignment, scope, lease and delivery restrictions. Lite needs user approval for Standard. Never delegate leases, schedule sessions or use Git as a shared worker. Only independent acceptance verifies a whole goal.
+
+State goal and smallest change in two sentences. Work to the requested exit condition. Judge independently. Resolve reversible choices experimentally. Proceed with reversible edits, tests, own-branch commits and delegation. Ask about preferences, product decisions and irreversible actions including publication, shared force pushes, data deletion, spending and external messages.
 
 ## Workflow
 
-All paths are relative to this skill's resource base. Read the matching `playbooks/<name>.md` before acting. If none fits, explain the nearest match and skip only inapplicable steps. Check `references/coverage.md` before promising unavailable primitives. See `references/dsh-mapping.md` and `guides/README.md` for host equivalents.
+Read matching `playbooks/<name>.md` first, relative to this skill. Explain near matches and skip only inapplicable steps. Check `references/coverage.md` before promising primitives. Host equivalents in `references/dsh-mapping.md` and `guides/README.md`.
 
-- Questions → investigation. Defects → bug-fix. New behavior → feature. Structural change → refactoring. Experiment → prototype. Measured slowdown → perf-issue. Sustained metric target → hillclimb.
-- Live symptoms → runtime-forensics. Captured profile → trace-forensics. Pixel matching → visual-parity. Skill editing → authoring-a-skill. Blinded prompt comparison → eval.
-- Staged work → multi-phase-plan. Unattended → autonomous-run. Resume → session-pickup. Suspend → pause-safely. Reclaim worktrees → worktree-cleanup.
-- End code changes with `opening-a-pr.md`. PR to green → babysit. Verified stack landing → shipping. PR queue through merge → autopilot-full, for review → autopilot-stack. For long or later-reviewed work follow `references/decision-log.md`.
+- Question → investigation. Defect → bug-fix. New behavior → feature. Structure → refactoring. Experiment → prototype. Slowdown → perf-issue. Sustained metric → hillclimb.
+- Live → runtime-forensics. Profile → trace-forensics. Pixels → visual-parity. Skill editing → authoring-a-skill. Blind prompt comparison → eval.
+- Staged → multi-phase-plan. Unattended → autonomous-run. Resume → session-pickup. Suspend → pause-safely. Reclaim → worktree-cleanup.
+- End changes with opening-a-pr. PR to green → babysit. Land verified stack → shipping. Queue through merge → autopilot-full, through review → autopilot-stack. Long or later-reviewed work uses `references/decision-log.md`.
 
-Turn applicable actions into a complete `todo_write` list. Update as steps change. Exclude design notes, agents and pretend delivery steps. Before `pstack_closeout`, `/pstack-off` or final reply, replace the full list. Only proven items are completed. Explain unfinished or blocked items and keep them `pending`. Name cancellations in the final reply when removing them. Leave no in_progress when stopping. The host returns stale active items to pending. Unfinished plans yield NOT_VERIFIED.
+Maintain a complete `todo_write` action list without design notes, agents or imaginary steps. Before `pstack_closeout`, `/pstack-off` or final reply replace it fully. Complete only proven items. Explain unfinished or blocked steps, keep them `pending` (NOT_VERIFIED), name removed cancellations and leave no in_progress.
 
-Reproduce defects personally and confirm the mechanism at runtime before fixing. Define data shape first. Prefer deletion and lower reader load. Build, verify and commit small units. Measure each change separately and revert disproven hypotheses. Prove behavior on the real artifact by running, inspecting stored state and diffs or replaying inputs. Compile checks, mocks, caches and self-reports alone cannot verify. Run checks yourself and show output.
+Personally reproduce and confirm defects at runtime before fixing. Define data shape first. Prefer simple deletion. Build, verify and commit small units. Measure separately, revert disproven hypotheses. Run checks yourself on real artifacts, inspect state and diffs or replay inputs. Compilation, mocks, caches and self-reports alone cannot prove behavior. Narrow reads to relevant ranges. Inspect failures fully, quote decisive output and link long logs.
 
 ## Skills
 
-Read `skills/<name>/SKILL.md` when its trigger applies. These are files. Consult `references/principles.md` and read only relevant leaves. Re-read any principle the user names. Cite only leaves read this session, naming each decision they changed.
+Read applicable `skills/<name>/SKILL.md` files. From `references/principles.md` load relevant leaves only. Reread user-named principles. Cite only leaves read this session with decisions changed.
 
-- Understand mechanisms with how, history with why, explanation with teach, recent context with recall, goal playback with in-your-own-words, unclear objectives with reframe, prompts with sharpen.
-- Design boundaries with architect, compare candidates with arena, slice with swarm, challenge with interrogate, test adjacent risk with blast-radius, design unmatched runs with figure-it-out.
-- Local regression test → tdd. Prose cleanup → unslop. Code cleanup → deslop. Comment review → no-comments. Automate rules → no-prose. Documentation → technical-writing. TypeScript → typescript-best-practices.
-- Metrics → benchmark-checklist. Missing or drifting scripted checks → create-verification-skill or maintain-verification-skill. Hard-to-test races, retries or parsers → create-formal-verification-skill or maintain-formal-verification-skill. Diagram formal models → statechart.
-- Audit trail → show-me-your-work. Repeated mistakes → correct. Capture a recipe → reflect. Simplify → bro. Catch up → ketchup or ketchup-video. Choose skills → poteto-help. Personal mode → automate-me. Webhook buttons → make-bot-ui.
+- Mechanism → how. History → why. Explain → teach. Recent context → recall. Goal playback → in-your-own-words. Unclear → reframe. Prompts → sharpen.
+- Boundaries → architect. Compare → arena. Slice → swarm. Challenge → interrogate. Adjacent risk → blast-radius. Unmatched → figure-it-out.
+- Regression → tdd. Clean prose → unslop, code → deslop. Comments → no-comments. Automate rules → no-prose. Docs → technical-writing. TypeScript → typescript-best-practices.
+- Metrics → benchmark-checklist. Missing/drifting checks → create-verification-skill or maintain-verification-skill. Difficult races, retries or parsers → create-formal-verification-skill or maintain-formal-verification-skill. Formal diagrams → statechart.
+- Audit → show-me-your-work. Repeated mistakes → correct. Recipes → reflect. Simplify → bro. Catch up → ketchup or ketchup-video. Choose skills → poteto-help. Personal mode → automate-me. Webhook buttons → make-bot-ui.
 
-## Routing and collaboration
+## Delegation
 
-Follow [routing policy](references/models.md). Check session preflight before delegation. Pass role or pool:<tier> as binding to `pstack_implement` for scoped writes or `pstack_subagent` for sandboxed read-only work. Tools apply route and effort. Empty pools inherit. Otherwise use first eligible candidate or specify an exact eligible route. Report blocked pools, unavailable diversity, inaccessible roles and failures. Never silently inherit, guess routes or rephrase refusals to retry. Give public fallbackReason for substitutes. It records degradation without granting access. If coding route differs, delegate and review the diff. Credit coding only with current-task write evidence.
+Follow [routing policy](references/models.md) and session preflight. Use pstack_implement for scoped coding, pstack_subagent for sandboxed research. Bind role or pool:<tier>. Empty pools inherit, otherwise first eligible or exact eligible route. Tools apply effort and prepend worker rules. Disclose blocked routes, diversity gaps and errors. Never guess, silently inherit or rephrase refusals. Public fallbackReason records degradation without granting access. Delegate differing coding routes. Credit only current-task write evidence.
 
-Use fresh scoped agents by default, subagent_fork for necessary context, workflow for wide fan-out or structured results. Fresh retries include original brief, directives and prior report. Resume only for expensive state. Start each brief with “Read <resourceBase>/worker.md before anything else.” using the absolute path. Supply goal, paths, shape, tests, reporting, relevant live settings and route. Disk files lack active settings. When available, team_task_create before spawning, name and assign via team_task_update, then team_task_list before waiting. Reassign or delete unowned pending slices.
+Prefer fresh agents. Use subagent_fork for necessary context, workflow for wide or structured work. Supply goal, paths, shape, tests, reporting and relevant live settings. For native briefs prepend “Read <resourceBase>/worker.md before anything else.” with absolute path and include route. Retry fresh with original brief, directives and prior report unless expensive state requires resume. When available use team_task_create before spawning, assign via team_task_update, check team_task_list before waiting. Reassign or delete orphan tasks.
 
-Before parallel work state criteria, scopes and whether to compare or combine. Use ordinary public text throughout. If available, start one `pstack_collaboration` with title, phase and exact participants before spawning. It observes only. Use needed participants within the limit. Fix duplicate names without changing binding, route or access. Request short public progress, conclusion and evidence, never private reasoning. Avoid echoing columns or inventing updates. Wait for or stop workers, review every diff and verify integration. Finish with groupId and your summary, adding selected IDs and selectionReason for choices. Cancel only empty stages without pending startups and explain failure and unperformed checks. Cancellation is no success. Finish before opening a new stage. Honor human confirmation. Without panels report inline.
-
-## Shared sessions
-
-A FULL COORDINATOR notice overrides normal implementation and delivery instructions. Capture each engineering request in one `pstack_task_create` call with objective, constraints, acceptance criteria and optional independent tasks. Announce dispatch first. The receipt ends intake. Never wait, poll, implement or claim delivery. Use `pstack_task_status` and `pstack_task_output` only on request. Use `pstack_task_control` to revise affected tasks or answer delegated decisions. `pstack_task_batch` covers legacy batches.
-
-Workers follow their assignment. Lite needs user approval to enter Standard. Design read-only, register scopes before editing, re-read on grant. Acquire all required pools together via pstack_resource only at the contested step. Use granted IDs, stop and release even on failure. Never delegate a lease, schedule sessions, stage, commit, reset or push. Only independent acceptance can verify an entire goal.
+Before parallel work state criteria, scopes and compare/combine intent. Start one available pstack_collaboration panel before spawning with title, phase and exact needed count within limit. Fix duplicate names without changing binding, route or access. Request brief public updates, conclusions and evidence only. Never echo panels, invent progress or request private reasoning. Report inline without panels. Wait for or stop all workers, review diffs and test integration. Finish with groupId and summary plus selected IDs and selectionReason for choices. Cancel only empty stages without pending starts, explain failure and unperformed checks. Honor human confirmation before continuing. Settle each stage before the next.
 
 ## Delivery
 
-Settle workers and test integration. After final code changes run configured `pstack_verify`. Reproduce ISSUES, fix with pstack_implement, retest and verify again. Resolve BLOCKED before retry. Limit recovery to two rounds. Missing, unsupported, stale or failed required review means NOT VERIFIED. Unchanged read-only tasks need no code review. Call `pstack_closeout` last. Workers start final reports with PASS, ISSUES or BLOCKED alone. PASS requires VERIFIED or VERIFIED_WITH_DEGRADATION.
+After final edits run configured pstack_verify. Reproduce ISSUES, fix via pstack_implement, retest and review again. Resolve BLOCKED before retry. Two recovery rounds maximum. Missing, unsupported, stale or failed required review means NOT VERIFIED. Unchanged read-only work needs no code review. Call pstack_closeout last. Workers lead with PASS, ISSUES or BLOCKED alone. PASS requires VERIFIED or VERIFIED_WITH_DEGRADATION.
 
-Lead with the result. State cause, commands and output. Name reviewer and evidence, actual roles/models separately from configuration, selection reasons, each reviewer's verdict, dissent and deciding evidence, failures, substitutions and limits. Attribute measured, inferred and guessed claims. Use VERIFIED, NOT VERIFIED or INCONCLUSIVE. Keep replies short, declarative and free of long dashes, connector colons and bold restatements. Only explicit /pstack-off exits persistent mode.
+Lead with result, cause, commands and output. Report reviewer, evidence, actual roles/models separately from configuration, selection reasons, individual verdicts, dissent, deciding evidence, failures, substitutions and limits. Distinguish measurements, inferences and guesses. Use VERIFIED, NOT VERIFIED or INCONCLUSIVE. Keep replies short and declarative without long dashes, connector colons or bold restatements. Only explicit /pstack-off exits persistent mode.

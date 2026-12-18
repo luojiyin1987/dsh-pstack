@@ -209,6 +209,18 @@ The original hover GIF is bundled into `client.js` as a data URI by `npm run bui
 
 Run `node --test scripts/todo-lifecycle.test.mjs` for lifecycle, closeout, exit, client and instruction regressions. Set `DSH_HOST_MODULE_ROOT` and use the installed compatible Node/Electron to include the native tool/projection case. `npm run test:acceptance` additionally checks the real Web panel and records `todo-paused.png` and `todo-completed.png`, using the isolated offline probe in `scripts/todo-acceptance-probe.mjs`.
 
+## Context regression checks
+
+The prompt fixture also measures a repeated entry body and the notice on a follow-up with unchanged preflight. Count these as incremental additions. The original instructions remain in history. A host summary, intervening exit or changed settings force a full entry. Run `node --test scripts/model-context.test.mjs scripts/history.test.mjs` with the installed modules to exercise the actual DSH token meter, replacement, restore and tool renderer. The fixture with one oversized read tests a narrow case. It cannot establish an end-to-end reduction.
+
+For an offline estimate, pipe one decompressed DSH v4 session log into `scripts/measure-history.mjs` under the [native test environment](COMPATIBILITY.md#native-test-command). For example, on macOS with zstd and the packaged host use
+
+```sh
+zstd -dc "$SESSION_LOG" | DSH_HOST_MODULE_ROOT='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai' ELECTRON_RUN_AS_NODE=1 '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness' scripts/measure-history.mjs
+```
+
+The reader prints aggregate numbers only. Each snapshot starts independently at a recorded turn with a pstack audit notice. It estimates eligible replacements against the original surface before that turn. It does not simulate the subsequent conversation, plugin availability, host projections, tool schemas, cache pricing or recall calls. Use run-ledger comparisons on matched tasks to assess provider usage. Compare actual results and review verdicts alongside the input, output and cache buckets.
+
 ## Run ledger
 
 Each coordinator task started by the session runtime gets one v1 JSON file under `$DSH_HOME/pstack/runs/<sha256(canonical workspace)>/<taskId>.json` (default home `~/.dsh`). Set `PSTACK_RUNS_ROOT` to replace the runs directory for both plugin and CLI, `PSTACK_RUNS_KEEP` to change the 30 most recently updated files per workspace, or `PSTACK_RUNS=0` to disable recording. Node tests require an explicit temporary root to record.
